@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: Zaid-Codsoft/toolwise-mcp@v1.0.0rc1
+      - uses: Zaid-Codsoft/toolwise-mcp@main
         with:
           target: src/server.py:mcp
           args: --min-score 80
@@ -38,7 +38,7 @@ toolwise check --baseline .toolwise-baseline.json   # in CI
 ```yaml
 repos:
   - repo: https://github.com/Zaid-Codsoft/toolwise-mcp
-    rev: v1.0.0rc1   # the release tag you want
+    rev: main   # pin to a release tag once one exists
     hooks:
       - id: toolwise
 ```

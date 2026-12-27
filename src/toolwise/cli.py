@@ -254,16 +254,14 @@ fail-on = "error"
 
 INIT_PRECOMMIT = """repos:
   - repo: https://github.com/Zaid-Codsoft/toolwise-mcp
-    rev: v{version}
+    rev: main  # pin to a release tag once one exists
     hooks:
       - id: toolwise
 """
 
 
 def _precommit() -> str:
-    from toolwise import __version__
-
-    return INIT_PRECOMMIT.format(version=__version__)
+    return INIT_PRECOMMIT
 
 
 @app.command()

@@ -123,7 +123,7 @@ Exit codes: 0 clean, 1 findings or low score, 2 usage or config error, 3 server 
 ## CI
 
 ```yaml
-- uses: Zaid-Codsoft/toolwise-mcp@v1.0.0rc1
+- uses: Zaid-Codsoft/toolwise-mcp@main
   with:
     target: src/server.py:mcp
     args: --min-score 80
