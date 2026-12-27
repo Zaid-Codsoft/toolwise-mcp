@@ -1,0 +1,13 @@
+---
+description: Check MCP tool definitions with toolwise after changing MCP server tools
+globs: ["**/*.py"]
+alwaysApply: false
+---
+
+When you add or change a tool on an MCP server (a function decorated with `@mcp.tool`):
+
+- Run `toolwise check` in the terminal, then `toolwise check --fix` for the safe fixes.
+- Give every tool a description: what it does, when to use it, what it returns.
+- Describe every parameter with `Annotated[T, Field(description="...")]`, with an example.
+- Add `annotations={"destructiveHint": True}` to tools that delete, send, pay or overwrite.
+- Stop only when `toolwise check` exits 0.

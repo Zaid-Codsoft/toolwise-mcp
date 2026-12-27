@@ -1,8 +1,30 @@
-# toolwise
+# toolwise: linter, validator and auto-fixer for MCP servers
 
 **Check and fix the quality of MCP tool definitions. Like ruff, for MCP servers.**
 
-LLMs pick tools by reading their names, descriptions and input schemas. When a description is missing, a parameter is undocumented or a destructive tool is not marked, the model picks the wrong tool or calls it wrong. toolwise finds those problems in your FastMCP or MCP Python SDK server before you ship it, fixes the mechanical ones for you, and gives the server a 0 to 100 score.
+[![CI](https://github.com/Zaid-Codsoft/toolwise-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Zaid-Codsoft/toolwise-mcp/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+
+toolwise reads the tools of a Model Context Protocol (MCP) server, finds the problems that make AI agents pick the wrong tool or call it wrong, fixes the safe ones for you, and gives the server a 0 to 100 score. It works on FastMCP and MCP Python SDK servers from source, and on any MCP server (TypeScript, Go, Rust, anything) over stdio or HTTP.
+
+LLMs choose tools by reading only their names, descriptions and input schemas. A missing description, an undocumented parameter or a delete tool with no `destructiveHint` means the model guesses. toolwise catches that before you ship.
+
+```bash
+pip install toolwise-mcp
+toolwise check server.py        # find problems and get a score
+toolwise check server.py --fix  # fix the safe ones
+```
+
+**Use toolwise when you want to:**
+
+- lint or validate an MCP server before publishing it
+- check MCP tool descriptions and input schemas for quality
+- improve how well Claude, ChatGPT, Cursor or another MCP client picks your tools
+- mark destructive and read-only tools with the right annotations
+- catch hidden instructions or invisible characters in tool descriptions (tool poisoning)
+- keep tool definitions within a token budget
+- gate pull requests on MCP quality in CI with a GitHub Action, SARIF or pre-commit
 
 ## Install
 
@@ -144,6 +166,36 @@ print(result.score.total, [f.rule_id for f in result.findings])
 ## Your own rules
 
 Plugins register rules through the `toolwise.rules` entry point group. See [docs/writing-rules.md](docs/writing-rules.md).
+
+## FAQ
+
+**What is an MCP linter?**
+A tool that checks the tool definitions of a Model Context Protocol server (names, descriptions, input schemas, annotations) for problems that confuse AI agents, the way ruff or eslint check code. toolwise is one, and it also fixes what it safely can.
+
+**How do I validate my MCP server?**
+Run `toolwise check server.py` for a FastMCP or MCP Python SDK server, or `toolwise check --stdio "node build/index.js"` for a server in any language. Exit code 0 means it passed.
+
+**How do I write good MCP tool descriptions?**
+Say what the tool does, when to use it, and what it returns, and describe every parameter with an example. toolwise rules TW101 to TW104 and TW201 check exactly this. See [docs/rules.md](docs/rules.md) for bad and good examples.
+
+**Does toolwise run my server code?**
+No. By default it parses your code with Python's `ast` module and never imports it. `--import` and live mode are opt-in. Live mode only calls `initialize` and `tools/list`, never a tool.
+
+**Does it work with TypeScript or other MCP SDKs?**
+Yes, through live mode (`--stdio` or `--url`) or a saved `tools/list` response (`--from-json`). Source fixes are for Python.
+
+**Can it detect tool poisoning or prompt injection in tool descriptions?**
+Rule TW403 flags invisible Unicode characters and instruction-like text such as "ignore previous instructions" in descriptions, and `--fix` strips the invisible characters.
+
+**Does it need an API key?**
+No. Everything works offline. Only the optional `--llm-rewrite` needs `ANTHROPIC_API_KEY`.
+
+**How is the score calculated?**
+See the Score section above. Each finding costs points by severity, and the score is split into seven dimensions such as purpose, parameters and safety.
+
+## Using toolwise with AI coding agents
+
+If an AI coding agent writes your MCP server, tell it to run toolwise. Ready-made instructions are in [integrations/](integrations/): an `AGENTS.md` snippet, a Cursor rule and a skill file. See [docs/ai-agents.md](docs/ai-agents.md).
 
 ## License
 
