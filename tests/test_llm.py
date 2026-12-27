@@ -35,13 +35,13 @@ def test_rewrite_needs_yes_when_not_interactive(
 ) -> None:
     path = tmp_path / "s.py"
     shutil.copy(fixtures / "bad_server.py", path)
-    original = path.read_text()
+    original = path.read_text(encoding="utf-8")
     result = runner.invoke(cli.app, ["check", str(path), "--llm-rewrite"])
     assert "toolwise will send 4 tool(s)" in result.output
     assert "def delete_order(order_id: str) -> str:" in result.output  # the code is shown
     assert "Nothing was sent" in result.output
     assert fake.requests == []  # no --yes and no TTY: nothing sent
-    assert path.read_text() == original
+    assert path.read_text(encoding="utf-8") == original
 
 
 def test_rewrite_with_yes_writes_and_keeps_args(
@@ -52,7 +52,7 @@ def test_rewrite_with_yes_writes_and_keeps_args(
     result = runner.invoke(
         cli.app, ["check", str(path), "--llm-rewrite", "--yes", "--select", "TW1"]
     )
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert '"""Does run things. Use this when you need run. Returns a string."""' in text
     assert 'description="Does search_orders things.' in text
     assert "order_id: The order's id" in text  # Args section kept

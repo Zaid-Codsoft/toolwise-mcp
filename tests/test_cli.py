@@ -52,7 +52,8 @@ def test_no_target_is_a_usage_error(tmp_path: Path, monkeypatch) -> None:  # typ
 
 def test_target_from_pyproject(tmp_path: Path, monkeypatch, fixtures: Path) -> None:  # type: ignore[no-untyped-def]
     (tmp_path / "pyproject.toml").write_text(
-        f'[tool.toolwise]\ntarget = "{(fixtures / "good_server.py").as_posix()}"\n'
+        f'[tool.toolwise]\ntarget = "{(fixtures / "good_server.py").as_posix()}"\n',
+        encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["check"])
@@ -60,7 +61,7 @@ def test_target_from_pyproject(tmp_path: Path, monkeypatch, fixtures: Path) -> N
 
 
 def test_invalid_config(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    (tmp_path / "toolwise.toml").write_text('min-score = "high"\n')
+    (tmp_path / "toolwise.toml").write_text('min-score = "high"\n', encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["check", "x.py"])
     assert result.exit_code == EXIT_USAGE

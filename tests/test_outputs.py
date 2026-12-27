@@ -53,7 +53,7 @@ def test_baseline_hides_known_findings(fixtures: Path, tmp_path: Path) -> None:
 
 def test_bad_baseline(tmp_path: Path, fixtures: Path) -> None:
     base = tmp_path / "b.json"
-    base.write_text('{"version": 99}')
+    base.write_text('{"version": 99}', encoding="utf-8")
     result = runner.invoke(app, ["check", str(fixtures / "bad_server.py"), "--baseline", str(base)])
     assert result.exit_code == EXIT_USAGE
 
@@ -62,7 +62,9 @@ def test_badge_and_score(fixtures: Path, tmp_path: Path) -> None:
     out = tmp_path / "badge.svg"
     result = runner.invoke(app, ["badge", str(fixtures / "good_server.py"), "-o", str(out)])
     assert result.exit_code == 0
-    assert "100/100" in out.read_text() and out.read_text().startswith("<svg")
+    assert "100/100" in out.read_text(encoding="utf-8") and out.read_text(
+        encoding="utf-8"
+    ).startswith("<svg")
     scored = runner.invoke(app, ["score", str(fixtures / "good_server.py")])
     assert scored.output.startswith("100/100 (purpose 100")
 
@@ -91,10 +93,10 @@ def test_json_has_dimensions(fixtures: Path) -> None:
 
 def test_init_writes_config(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n')
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
     result = runner.invoke(app, ["init", "server.py:mcp"])
     assert result.exit_code == 0
-    text = (tmp_path / "pyproject.toml").read_text()
+    text = (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
     assert "[project]" in text and 'target = "server.py:mcp"' in text
     assert (tmp_path / ".pre-commit-config.yaml").exists()
     again = runner.invoke(app, ["init", "server.py:mcp"])

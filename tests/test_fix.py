@@ -34,13 +34,13 @@ def test_fix_round_trip_removes_safe_findings(fixtures: Path, tmp_path: Path) ->
     safe_after = [f for f in after.findings if f.fix == "safe"]  # type: ignore[attr-defined]
     assert safe_after == []
     assert len(after.findings) == len(before.findings) - 2  # type: ignore[attr-defined]
-    ast.parse(path.read_text())
+    ast.parse(path.read_text(encoding="utf-8"))
 
 
 def test_fix_keeps_comments_and_logic(fixtures: Path, tmp_path: Path) -> None:
     path = _copy(fixtures, tmp_path)
     write_fixes(plan_fixes(_check(path)))  # type: ignore[arg-type]
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "# toolwise: disable=TW201" in text
     assert "return order_id" in text
     assert "Field(description=\"The order's id" in text or "Field(description='The order" in text
@@ -54,10 +54,11 @@ def test_fix_adds_missing_imports(tmp_path: Path) -> None:
         "from fastmcp import FastMCP\n\nmcp = FastMCP('x')\n\n\n@mcp.tool\n"
         "def get_user(user_id: int) -> str:\n"
         '    """Get a user. Use when asked. Returns the name.\n\n    Args:\n'
-        '        user_id: Numeric user id.\n    """\n    return ""\n'
+        '        user_id: Numeric user id.\n    """\n    return ""\n',
+        encoding="utf-8",
     )
     write_fixes(plan_fixes(_check(path)))  # type: ignore[arg-type]
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "from typing import Annotated" in text
     assert "from pydantic import Field" in text
     assert 'user_id: Annotated[int, Field(description="Numeric user id.")]' in text
@@ -73,10 +74,11 @@ def test_fix_extends_existing_annotated_and_field_default(tmp_path: Path) -> Non
         "@mcp.tool(annotations=ToolAnnotations(title='Remove'))\n"
         "def remove_tag(tag: Annotated[str, 'meta'], n: int = Field(default=1)) -> None:\n"
         '    """Remove a tag. Use when cleaning up.\n\n    Args:\n'
-        '        tag: Tag name.\n        n: How many to remove.\n    """\n'
+        '        tag: Tag name.\n        n: How many to remove.\n    """\n',
+        encoding="utf-8",
     )
     write_fixes(plan_fixes(_check(path)))  # type: ignore[arg-type]
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "tag: Annotated[str, 'meta', Field(description=\"Tag name.\")]" in text
     assert 'n: int = Field(default=1, description="How many to remove.")' in text
     assert "ToolAnnotations(title='Remove', destructiveHint=True)" in text
@@ -88,10 +90,11 @@ def test_fix_strips_invisible_characters(tmp_path: Path) -> None:
         "from fastmcp import FastMCP\nmcp = FastMCP('x')\n\n"
         "@mcp.tool(annotations={'readOnlyHint': True})\n"
         "def show_status() -> str:\n"
-        '    """Show status.\u200b Use when asked. Returns text."""\n    return ""\n'
+        '    """Show status.\u200b Use when asked. Returns text."""\n    return ""\n',
+        encoding="utf-8",
     )
     write_fixes(plan_fixes(_check(path)))  # type: ignore[arg-type]
-    assert "\u200b" not in path.read_text()
+    assert "\u200b" not in path.read_text(encoding="utf-8")
 
 
 def test_param_without_annotation_is_skipped(tmp_path: Path) -> None:
@@ -101,7 +104,8 @@ def test_param_without_annotation_is_skipped(tmp_path: Path) -> None:
         "@mcp.tool(annotations={'readOnlyHint': True})\n"
         "def show_item(item):\n"
         '    """Show one item. Use when asked. Returns it.\n\n'
-        '    Args:\n        item: The item id.\n    """\n'
+        '    Args:\n        item: The item id.\n    """\n',
+        encoding="utf-8",
     )
     fixes = plan_fixes(_check(path))  # type: ignore[arg-type]
     assert fixes and fixes[0].skipped and not fixes[0].changed
@@ -109,10 +113,10 @@ def test_param_without_annotation_is_skipped(tmp_path: Path) -> None:
 
 def test_cli_diff_writes_nothing(fixtures: Path, tmp_path: Path) -> None:
     path = _copy(fixtures, tmp_path)
-    original = path.read_text()
+    original = path.read_text(encoding="utf-8")
     result = runner.invoke(app, ["check", str(path), "--diff"])
     assert "+@mcp.tool(annotations=" in result.output
-    assert path.read_text() == original
+    assert path.read_text(encoding="utf-8") == original
 
 
 def test_cli_fix_reports_remaining(fixtures: Path, tmp_path: Path) -> None:
@@ -130,10 +134,11 @@ def test_fix_only_touches_the_tool_not_a_same_named_helper(tmp_path: Path) -> No
         "class Helper:\n    def delete_order(self, order_id: str) -> None:\n        pass\n\n\n"
         "@mcp.tool()\ndef delete_order(order_id: str) -> str:\n"
         '    """Delete an order. Use when asked. Returns the id.\n\n    Args:\n'
-        '        order_id: Order id.\n    """\n    return order_id\n'
+        '        order_id: Order id.\n    """\n    return order_id\n',
+        encoding="utf-8",
     )
     write_fixes(plan_fixes(_check(path)))  # type: ignore[arg-type]
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "    def delete_order(self, order_id: str) -> None:" in text
     assert (
         'def delete_order(order_id: Annotated[str, Field(description="Order id.")]) -> str:' in text
@@ -146,10 +151,11 @@ def test_invisible_strip_leaves_body_strings_alone(tmp_path: Path) -> None:
         "from fastmcp import FastMCP\nmcp = FastMCP('x')\n\n"
         "@mcp.tool(description='Split text.\u200b Use when asked. Returns parts.')\n"
         "def split_text(text: str) -> str:\n"
-        "    return text.split('\u200b')[0]\n"
+        "    return text.split('\u200b')[0]\n",
+        encoding="utf-8",
     )
     write_fixes(plan_fixes(_check(path)))  # type: ignore[arg-type]
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "description='Split text. Use when asked. Returns parts.'" in text
     assert "text.split('\u200b')" in text
 

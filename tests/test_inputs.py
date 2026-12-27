@@ -36,7 +36,7 @@ def test_json_file_loader(fixtures: Path) -> None:
 )
 def test_json_file_errors(tmp_path: Path, content: str) -> None:
     path = tmp_path / "t.json"
-    path.write_text(content)
+    path.write_text(content, encoding="utf-8")
     with pytest.raises(LoadError):
         load_json(path)
 
@@ -44,7 +44,7 @@ def test_json_file_errors(tmp_path: Path, content: str) -> None:
 def test_bare_list_and_tools_object(tmp_path: Path) -> None:
     for payload in ([{"name": "a"}], {"tools": [{"name": "a"}]}):
         path = tmp_path / "t.json"
-        path.write_text(json.dumps(payload))
+        path.write_text(json.dumps(payload), encoding="utf-8")
         assert [t.name for t in load_json(path).tools] == ["a"]
 
 

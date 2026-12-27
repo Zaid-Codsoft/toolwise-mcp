@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from toolwise.loaders.static import LoadError, load_static, resolve_target
+from toolwise.loaders.static import LoadError, load_static, resolve_target, split_target
 
 
 def test_reads_tools_without_running_code(fixtures: Path) -> None:
@@ -63,7 +63,9 @@ def test_attr_must_be_a_server(fixtures: Path) -> None:
 def test_module_path_resolution(tmp_path: Path) -> None:
     pkg = tmp_path / "src" / "myserver"
     pkg.mkdir(parents=True)
-    (pkg / "main.py").write_text("from fastmcp import FastMCP\napp = FastMCP('x')\n")
+    (pkg / "main.py").write_text(
+        "from fastmcp import FastMCP\napp = FastMCP('x')\n", encoding="utf-8"
+    )
     path, attr = resolve_target("myserver.main:app", cwd=tmp_path)
     assert path == pkg / "main.py" and attr == "app"
 
@@ -75,7 +77,7 @@ def test_missing_module(tmp_path: Path) -> None:
 
 def test_syntax_error(tmp_path: Path) -> None:
     bad = tmp_path / "broken.py"
-    bad.write_text("def (:\n")
+    bad.write_text("def (:\n", encoding="utf-8")
     with pytest.raises(LoadError, match="Could not parse"):
         load_static(str(bad))
 
@@ -89,7 +91,9 @@ def test_loader_edge_cases(tmp_path: Path) -> None:
         '    """Delete an order.\n\n    toolwise: disable=TW103, TW104\n    """\n'
         "    return ''\n\n\n"
         "class S:\n    def __init__(self) -> None:\n        self.mcp = F('y')\n\n"
-        "        @self.mcp.tool()\n        def list_things() -> list[str]:\n            return []\n"
+        "        @self.mcp.tool()\n"
+        "        def list_things() -> list[str]:\n            return []\n",
+        encoding="utf-8",
     )
     server = load_static(f"{path}:mcp")
     first, second = server.tools
@@ -100,6 +104,21 @@ def test_loader_edge_cases(tmp_path: Path) -> None:
 
 def test_no_tools_is_a_load_error(tmp_path: Path) -> None:
     path = tmp_path / "s.py"
-    path.write_text("x = 1\n")
+    path.write_text("x = 1\n", encoding="utf-8")
     with pytest.raises(LoadError, match="No tools found"):
         load_static(str(path))
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("server.py", ("server.py", None)),
+        ("server.py:mcp", ("server.py", "mcp")),
+        ("pkg.server:app", ("pkg.server", "app")),
+        ("C:\\work\\server.py", ("C:\\work\\server.py", None)),
+        ("D:\\a\\b\\server.py:mcp", ("D:\\a\\b\\server.py", "mcp")),
+        ("C:", ("C:", None)),
+    ],
+)
+def test_split_target_handles_windows_drives(target: str, expected: tuple[str, str | None]) -> None:
+    assert split_target(target) == expected

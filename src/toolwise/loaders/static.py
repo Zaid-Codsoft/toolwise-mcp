@@ -31,14 +31,24 @@ _SKIPPED_PARAMS = {"self", "cls"}
 _CONTEXT_TYPES = ("Context",)
 
 
+_ATTR_RE = re.compile(r"^(?P<spec>.+):(?P<attr>[A-Za-z_][A-Za-z0-9_]*)$")
+
+
+def split_target(target: str) -> tuple[str, str | None]:
+    """Split ``spec:attr``. A Windows drive (``C:\\x\\server.py``) is not an attribute."""
+    match = _ATTR_RE.match(target)
+    if match is None or re.fullmatch(r"[A-Za-z]", match["spec"]):
+        return target, None
+    return match["spec"], match["attr"]
+
+
 def resolve_target(target: str, cwd: Path | None = None) -> tuple[Path, str | None]:
     """Turn ``path.py``, ``path.py:attr`` or ``pkg.module:attr`` into (file, attr).
 
     Module paths are resolved by looking for files on disk, never by importing.
     """
     cwd = cwd or Path.cwd()
-    spec, _, attr = target.partition(":")
-    attr_name = attr or None
+    spec, attr_name = split_target(target)
 
     candidate = Path(spec)
     if not candidate.is_absolute():
