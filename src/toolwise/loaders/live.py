@@ -34,6 +34,16 @@ class LiveTarget:
         return self.url or f"stdio: {self.stdio}"
 
 
+def split_command(command: str, windows: bool | None = None) -> list[str]:
+    """Split a ``--stdio`` command. On Windows, keep backslashes but drop the quotes."""
+    if windows is None:
+        windows = os.name == "nt"
+    if not windows:
+        return shlex.split(command)
+    parts = shlex.split(command, posix=False)
+    return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
+
+
 class HeaderError(ValueError):
     """A bad ``--header`` value. A usage error (exit 2), and never echoes the value."""
 
@@ -105,7 +115,7 @@ async def _list_tools(target: LiveTarget) -> list[dict[str, Any]]:
         if target.stdio:
             from mcp.client.stdio import StdioServerParameters, stdio_client
 
-            parts = shlex.split(target.stdio, posix=os.name != "nt")
+            parts = split_command(target.stdio)
             if not parts:
                 raise LoadError("--stdio needs a command")
             params = StdioServerParameters(command=parts[0], args=parts[1:])

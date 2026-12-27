@@ -176,3 +176,15 @@ def test_live_http_server(http_server: str, monkeypatch: pytest.MonkeyPatch) -> 
 def test_live_http_unreachable_is_load_error() -> None:
     result = runner.invoke(app, ["check", "--url", "http://127.0.0.1:9/mcp", "--timeout", "5"])
     assert result.exit_code == EXIT_LOAD
+
+
+def test_split_command_on_windows_drops_quotes() -> None:
+    from toolwise.loaders.live import split_command
+
+    command = r'"C:\Program Files\Python\python.exe" "D:\a\server.py" --flag'
+    assert split_command(command, windows=True) == [
+        r"C:\Program Files\Python\python.exe",
+        r"D:\a\server.py",
+        "--flag",
+    ]
+    assert split_command("node 'build/index.js'", windows=False) == ["node", "build/index.js"]
