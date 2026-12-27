@@ -1,0 +1,44 @@
+# Roadmap
+
+What toolwise does today is in the [README](README.md). This file is the plan from here. It
+changes as people use the tool, so treat dates as targets, not promises.
+
+## Now: 1.0 release
+
+- [ ] Create the `v1.0.0rc1` tag and a GitHub release with the changelog
+- [ ] Publish `toolwise-mcp` to PyPI (trusted publishing from a GitHub Actions workflow)
+- [ ] Set the repo description and topics so people searching for an MCP linter find it
+- [ ] Run toolwise on 20 well-known open source MCP servers and fix any false positives it shows
+- [ ] Tag `v1.0.0` once that run is clean
+
+## Next: 1.1, prove the score means something
+
+The score is only useful if a higher score really means agents pick and call tools better.
+
+- [ ] Evaluation harness: give an LLM a set of tasks and a server's tools, measure how often it
+      picks the right tool with the right arguments, before and after `toolwise check --fix`
+- [ ] Publish the results (which rules matter most) and tune rule weights from them
+- [ ] Rules for resources and prompts, not only tools
+- [ ] Output schema checks: tools that return structured data without an `outputSchema`
+- [ ] Rule for error behaviour: descriptions that never say what happens on failure
+- [ ] Rule for overlapping tools: two tools whose descriptions are so close a model can't choose
+
+## Later: 1.2, more servers and editors
+
+- [ ] Static source support for TypeScript MCP servers (`@modelcontextprotocol/sdk`), not only live mode
+- [ ] Language server, so problems show in VS Code and other editors as you type
+- [ ] VS Code extension built on it
+- [ ] `--fix` for more rules: parameter examples, enum types from prose (with a preview)
+- [ ] Config presets: `strict`, `recommended`, `minimal`
+
+## Ideas, not planned yet
+
+- A public scoreboard of popular MCP servers, refreshed weekly
+- A check that runs in MCP registries when a server is published
+- Comparison mode with other MCP quality scores
+- Rule packs from the community through the `toolwise.rules` entry point
+
+## How to help
+
+Open an issue with a server that toolwise gets wrong (a false positive or a miss). That is the
+most useful contribution right now. See [CONTRIBUTING.md](CONTRIBUTING.md).

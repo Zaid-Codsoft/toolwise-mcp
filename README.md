@@ -197,6 +197,10 @@ See the Score section above. Each finding costs points by severity, and the scor
 
 If an AI coding agent writes your MCP server, tell it to run toolwise. Ready-made instructions are in [integrations/](integrations/): an `AGENTS.md` snippet, a Cursor rule and a skill file. See [docs/ai-agents.md](docs/ai-agents.md).
 
+## Roadmap
+
+What comes next is in [ROADMAP.md](ROADMAP.md).
+
 ## License
 
 Apache 2.0
