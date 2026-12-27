@@ -31,6 +31,7 @@ class Config(BaseModel):
     severity: dict[str, Severity] = Field(default_factory=dict)
     """Per-rule severity overrides, e.g. ``severity = { TW302 = "info" }``."""
     description_length: dict[str, int] = Field(default_factory=dict, alias="description-length")
+    token_budget: int | None = Field(default=None, alias="token-budget", gt=0)
 
     @field_validator("select", "ignore")
     @classmethod
@@ -46,6 +47,8 @@ class Config(BaseModel):
         options: dict[str, Any] = {}
         if rule_id == "TW102":
             options.update(self.description_length)
+        if rule_id == "TW304" and self.token_budget is not None:
+            options["token-budget"] = self.token_budget
         if rule_id in self.severity:
             options["severity"] = self.severity[rule_id]
         return options

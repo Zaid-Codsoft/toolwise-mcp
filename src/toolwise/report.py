@@ -27,6 +27,9 @@ def render_text(result: CheckResult) -> str:
     lines.append(
         f"Score {result.score.total}/100 for {tools} tool{'s' if tools != 1 else ''}. {counts}."
     )
+    if tools and result.score.dimensions:
+        dims = ", ".join(f"{k} {v}" for k, v in result.score.dimensions.items())
+        lines.append(f"Dimensions: {dims}")
     if tools == 0:
         lines.append(
             "No tools found. Is the target a FastMCP server with @<server>.tool functions?"
@@ -39,7 +42,11 @@ def render_json(result: CheckResult) -> str:
         "schema_version": JSON_SCHEMA_VERSION,
         "toolwise_version": __version__,
         "source": result.server.source,
-        "score": {"total": result.score.total, "per_tool": result.score.per_tool},
+        "score": {
+            "total": result.score.total,
+            "per_tool": result.score.per_tool,
+            "dimensions": result.score.dimensions,
+        },
         "summary": {s.value: result.count(s) for s in Severity},
         "findings": [f.model_dump(mode="json") for f in result.findings],
         "internal_errors": result.internal_errors,

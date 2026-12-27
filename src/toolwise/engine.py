@@ -55,7 +55,8 @@ def check_server(server: ServerModel, config: Config | None = None) -> CheckResu
             f.message,
         )
     )
-    return CheckResult(server, findings, score_server(server, findings), errors)
+    dims = {r.id: r.dimension for r in all_rules()}
+    return CheckResult(server, findings, score_server(server, findings, dims), errors)
 
 
 def _run(rule: Rule, server: ServerModel, ctx: Context) -> list[Finding]:

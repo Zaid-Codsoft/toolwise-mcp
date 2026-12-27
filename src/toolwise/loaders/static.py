@@ -21,6 +21,9 @@ from toolwise.model import ParamDef, ServerModel, SourceLocation, ToolDef
 _SUPPRESS_RE = re.compile(r"toolwise:\s*disable=([A-Za-z0-9_,\s]+)")
 _ARGS_HEADER_RE = re.compile(r"^\s*(Args|Arguments|Parameters|Params)\s*:\s*$")
 _ARG_LINE_RE = re.compile(r"^\s*(\*{0,2}\w+)\s*(\([^)]*\))?\s*:\s*(.*)$")
+_RETURNS_HEADER_RE = re.compile(r"^\s*(Returns|Return|Yields)\s*:\s*(.*)$")
+_SECTION_RE = re.compile(r"^\s*[A-Z][A-Za-z ]+:\s*$")
+_UNTYPED = {"Any", "typing.Any", "object", "t.Any"}
 _SKIPPED_PARAMS = {"self", "cls"}
 _CONTEXT_TYPES = ("Context",)
 
@@ -158,6 +161,10 @@ def _read_tool(node: FunctionNode, decorator: ast.expr, lines: list[str], path: 
         annotations=_annotations(kwargs.get("annotations")),
         suppressed=_suppressions(lines, first_line, node, docstring or ""),
         location=SourceLocation(file=path, line=node.lineno, column=node.col_offset + 1),
+        origin="static",
+        function_name=node.name,
+        returns_description=_docstring_returns(docstring or ""),
+        return_annotation=ast.unparse(node.returns) if node.returns is not None else None,
     )
 
 
@@ -205,14 +212,44 @@ def _read_params(node: FunctionNode, doc_params: dict[str, str], path: Path) -> 
     for arg, default in pairs:
         if arg.arg in _SKIPPED_PARAMS or _is_context(arg.annotation):
             continue
+        base = _base_type(arg.annotation)
         yield ParamDef(
             name=arg.arg,
             annotation=ast.unparse(arg.annotation) if arg.annotation is not None else None,
             required=default is None or _is_required_field(default),
             description=_field_description(arg.annotation) or _field_description(default),
             doc_description=doc_params.get(arg.arg),
+            has_type=base is not None and ast.unparse(base) not in _UNTYPED,
+            enum=_literal_values(base),
             location=SourceLocation(file=path, line=arg.lineno, column=arg.col_offset + 1),
         )
+
+
+def _base_type(annotation: ast.expr | None) -> ast.expr | None:
+    """The type inside ``Annotated[T, ...]``, or the annotation itself."""
+    if isinstance(annotation, ast.Subscript) and _call_name(annotation.value) == "Annotated":
+        inner = annotation.slice
+        return inner.elts[0] if isinstance(inner, ast.Tuple) and inner.elts else inner
+    return annotation
+
+
+def _literal_values(node: ast.expr | None) -> list[Any] | None:
+    """Values of ``Literal[...]``, also inside ``Optional[...]`` or ``X | None``."""
+    if node is None:
+        return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _literal_values(node.left) or _literal_values(node.right)
+    if isinstance(node, ast.Subscript):
+        name = _call_name(node.value)
+        items = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        if name == "Literal":
+            return [_literal(item) for item in items]
+        if name in {"Optional", "Union"}:
+            for item in items:
+                found = _literal_values(item)
+                if found:
+                    return found
+    return None
 
 
 def _is_context(annotation: ast.expr | None) -> bool:
@@ -286,6 +323,27 @@ def _docstring_params(docstring: str) -> dict[str, str]:
         elif current is not None:
             params[current] = f"{params[current]} {raw.strip()}".strip()
     return {name: text for name, text in params.items() if text}
+
+
+def _docstring_returns(docstring: str) -> str | None:
+    """Text of a Google-style ``Returns:`` section."""
+    collected: list[str] = []
+    in_returns = False
+    for raw in docstring.splitlines():
+        match = _RETURNS_HEADER_RE.match(raw)
+        if match:
+            in_returns = True
+            if match.group(2).strip():
+                collected.append(match.group(2).strip())
+            continue
+        if in_returns:
+            if not raw.strip() or _SECTION_RE.match(raw) or _ARGS_HEADER_RE.match(raw):
+                if collected:
+                    break
+                continue
+            collected.append(raw.strip())
+    text = " ".join(collected).strip()
+    return text or None
 
 
 def _suppressions(

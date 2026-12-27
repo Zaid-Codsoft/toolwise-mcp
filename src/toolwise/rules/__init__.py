@@ -22,6 +22,8 @@ class Rule:
     fixable: str  # "safe", "llm", "partly safe" or "none", for docs and `toolwise rules`
     scope: str  # "tool" or "server"
     check: Callable[..., Iterator[Finding]]
+    dimension: str = "purpose"
+    """Score dimension this rule counts against (see toolwise.score.DIMENSIONS)."""
 
 
 @dataclass(frozen=True)
@@ -64,11 +66,12 @@ def _register(
     severity: Severity,
     summary: str,
     fixable: str = "none",
+    dimension: str = "purpose",
 ) -> Callable[[Callable[..., Iterator[Finding]]], Callable[..., Iterator[Finding]]]:
     def decorator(func: Callable[..., Iterator[Finding]]) -> Callable[..., Iterator[Finding]]:
         if id in REGISTRY:
             raise ValueError(f"Duplicate rule id {id}")
-        REGISTRY[id] = Rule(id, name, category, severity, summary, fixable, scope, func)
+        REGISTRY[id] = Rule(id, name, category, severity, summary, fixable, scope, func, dimension)
         return func
 
     return decorator
@@ -82,8 +85,28 @@ def server_rule(**meta: Any) -> Callable[[ServerCheck], ServerCheck]:
     return _register("server", **meta)
 
 
+_plugins_loaded = False
+
+
 def all_rules() -> list[Rule]:
+    """Every registered rule: built-in modules plus ``toolwise.rules`` entry points."""
+    global _plugins_loaded
     # Importing the modules registers their rules.
     from toolwise.rules import descriptions, hints, naming, schema  # noqa: F401
 
+    if not _plugins_loaded:
+        _plugins_loaded = True
+        _load_plugins()
     return sorted(REGISTRY.values(), key=lambda r: r.id)
+
+
+def _load_plugins() -> None:
+    """Import third-party rule packs registered under the ``toolwise.rules`` entry point group."""
+    import logging
+    from importlib.metadata import entry_points
+
+    for ep in entry_points(group="toolwise.rules"):
+        try:
+            ep.load()
+        except Exception:  # a broken plugin must not break toolwise
+            logging.getLogger(__name__).exception("Could not load rule plugin %s", ep.name)

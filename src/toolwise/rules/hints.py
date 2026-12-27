@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 
 from toolwise.model import Finding, Severity, ToolDef
@@ -39,6 +40,7 @@ DESTRUCTIVE_VERBS = frozenset(
     severity=Severity.WARNING,
     summary="Tool name has a destructive verb but no destructiveHint annotation.",
     fixable="safe",
+    dimension="behavior",
 )
 def missing_destructive_hint(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
     if "destructiveHint" in tool.annotations or tool.annotations.get("readOnlyHint") is True:
@@ -52,3 +54,80 @@ def missing_destructive_hint(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
             tool=tool,
             fix="safe",
         )
+
+
+READ_VERBS = frozenset(
+    {
+        "get",
+        "list",
+        "search",
+        "read",
+        "fetch",
+        "find",
+        "lookup",
+        "describe",
+        "show",
+        "count",
+        "check",
+    }
+)
+
+
+@tool_rule(
+    id="TW402",
+    name="missing-readonly-hint",
+    category="annotations",
+    severity=Severity.INFO,
+    summary="Tool name starts with a read verb but has no readOnlyHint annotation.",
+    fixable="safe",
+    dimension="behavior",
+)
+def missing_readonly_hint(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
+    if "readOnlyHint" in tool.annotations or tool.annotations.get("destructiveHint") is True:
+        return
+    tokens = name_tokens(tool.name)
+    if tokens and tokens[0] in READ_VERBS and not set(tokens) & DESTRUCTIVE_VERBS:
+        yield ctx.finding(
+            f"Tool '{tool.name}' looks read-only but has no readOnlyHint. Clients can run "
+            "read-only tools without asking. Add annotations={'readOnlyHint': True}.",
+            tool=tool,
+            fix="safe",
+        )
+
+
+INVISIBLE_CHARS = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+_INSTRUCTION_RE = re.compile(
+    r"\b(ignore (all |any )?(previous|prior|above) (instructions|messages)|disregard (the )?"
+    r"(previous|system)|you must always|always call this tool|do not tell the user|"
+    r"system prompt|<important>)",
+    re.IGNORECASE,
+)
+
+
+@tool_rule(
+    id="TW403",
+    name="hidden-instructions",
+    category="annotations",
+    severity=Severity.ERROR,
+    summary="Description holds invisible characters or text that gives the model orders.",
+    fixable="safe for invisible characters",
+    dimension="safety",
+)
+def hidden_instructions(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
+    texts = [("description", tool.description or "")]
+    texts += [(f"parameter '{p.name}'", p.description or "") for p in tool.params]
+    for where, text in texts:
+        if INVISIBLE_CHARS.search(text):
+            yield ctx.finding(
+                f"The {where} of tool '{tool.name}' contains invisible or text-direction "
+                "characters. They can hide instructions from a human reviewer.",
+                tool=tool,
+                fix="safe",
+            )
+        match = _INSTRUCTION_RE.search(text)
+        if match:
+            yield ctx.finding(
+                f"The {where} of tool '{tool.name}' contains text that gives the model orders "
+                f"('{match.group(0)}'). Describe the tool; do not instruct the model.",
+                tool=tool,
+            )

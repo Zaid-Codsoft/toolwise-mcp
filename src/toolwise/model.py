@@ -55,6 +55,10 @@ class ParamDef(BaseModel):
     """Description that ends up in the tool's input schema."""
     doc_description: str | None = None
     """Description found only in the docstring (not in the schema)."""
+    has_type: bool = True
+    """False when the type is missing or is a bare Any / object."""
+    enum: list[Any] | None = None
+    """Allowed values from a Literal[...] annotation or a JSON Schema enum."""
     location: SourceLocation = Field(default_factory=SourceLocation)
 
 
@@ -69,6 +73,15 @@ class ToolDef(BaseModel):
     suppressed: frozenset[str] = frozenset()
     """Rule ids disabled for this tool with ``# toolwise: disable=...``."""
     location: SourceLocation = Field(default_factory=SourceLocation)
+    origin: Literal["static", "live"] = "static"
+    function_name: str | None = None
+    """Python function that implements the tool (static mode)."""
+    returns_description: str | None = None
+    """``Returns:`` section of the docstring (static mode)."""
+    return_annotation: str | None = None
+    input_schema: dict[str, Any] | None = None
+    """Raw JSON Schema of the input (live mode)."""
+    output_schema: dict[str, Any] | None = None
 
 
 class ServerModel(BaseModel):
