@@ -1,0 +1,68 @@
+"""Runs the enabled rules over a ServerModel and scores the result."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+from toolwise.config import Config
+from toolwise.model import Finding, ServerModel, Severity
+from toolwise.rules import Context, Rule, all_rules
+from toolwise.score import Score, score_server
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class CheckResult:
+    server: ServerModel
+    findings: list[Finding]
+    score: Score
+    internal_errors: list[str] = field(default_factory=list)
+
+    def count(self, severity: Severity) -> int:
+        return sum(1 for f in self.findings if f.severity == severity)
+
+    def failed(self, fail_on: Severity, min_score: int | None) -> bool:
+        too_severe = any(f.severity.rank <= fail_on.rank for f in self.findings)
+        too_low = min_score is not None and self.score.total < min_score
+        return too_severe or too_low or bool(self.internal_errors)
+
+
+def check_server(server: ServerModel, config: Config | None = None) -> CheckResult:
+    config = config or Config()
+    rules = [r for r in all_rules() if config.is_enabled(r.id)]
+    findings: list[Finding] = []
+    errors: list[str] = []
+    for rule in rules:
+        ctx = Context(rule=rule, options=config.options_for(rule.id))
+        try:
+            findings.extend(_run(rule, server, ctx))
+        except Exception as exc:  # one broken rule must not stop the others (NFR-8)
+            log.exception("Rule %s crashed", rule.id)
+            errors.append(f"{rule.id} ({rule.name}) crashed: {exc!r}")
+
+    # Server-level findings point at the tool they are about; drop them if that tool
+    # disables the rule. Tool-level findings are already filtered in _run.
+    suppressed_at = {t.location: t.suppressed for t in server.tools}
+    findings = [f for f in findings if f.rule_id not in suppressed_at.get(f.location, frozenset())]
+    findings.sort(
+        key=lambda f: (
+            str(f.location.file or ""),
+            f.location.line or 0,
+            f.location.column or 0,
+            f.rule_id,
+            f.message,
+        )
+    )
+    return CheckResult(server, findings, score_server(server, findings), errors)
+
+
+def _run(rule: Rule, server: ServerModel, ctx: Context) -> list[Finding]:
+    if rule.scope == "server":
+        return list(rule.check(server, ctx))
+    out: list[Finding] = []
+    for tool in server.tools:
+        if rule.id not in tool.suppressed:
+            out.extend(rule.check(tool, ctx))
+    return out

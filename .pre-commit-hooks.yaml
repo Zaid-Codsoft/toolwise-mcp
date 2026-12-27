@@ -1,0 +1,7 @@
+- id: toolwise
+  name: toolwise check
+  description: Check the quality of MCP tool definitions.
+  entry: toolwise check
+  language: python
+  pass_filenames: false
+  types: [python]
