@@ -56,6 +56,9 @@ def missing_destructive_hint(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
         )
 
 
+# words that mean the tool may write even when it starts with a read verb (get_or_create_user)
+WRITE_WORDS = frozenset({"create", "set", "save", "update", "write", "upsert", "add", "put"})
+
 READ_VERBS = frozenset(
     {
         "get",
@@ -78,20 +81,26 @@ READ_VERBS = frozenset(
     name="missing-readonly-hint",
     category="annotations",
     severity=Severity.INFO,
-    summary="Tool name starts with a read verb but has no readOnlyHint annotation.",
-    fixable="safe",
+    summary=(
+        "Tool name starts with a read verb but has no readOnlyHint annotation. Not auto-fixed: "
+        "a name like get_or_create_user can still write, and a wrong readOnlyHint lets "
+        "clients skip asking the user."
+    ),
+    fixable="none",
     dimension="behavior",
 )
 def missing_readonly_hint(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
     if "readOnlyHint" in tool.annotations or tool.annotations.get("destructiveHint") is True:
         return
     tokens = name_tokens(tool.name)
-    if tokens and tokens[0] in READ_VERBS and not set(tokens) & DESTRUCTIVE_VERBS:
+    writes = set(tokens) & (DESTRUCTIVE_VERBS | WRITE_WORDS)
+    if tokens and tokens[0] in READ_VERBS and not writes:
         yield ctx.finding(
             f"Tool '{tool.name}' looks read-only but has no readOnlyHint. Clients can run "
-            "read-only tools without asking. Add annotations={'readOnlyHint': True}.",
+            "read-only tools without asking. If it really changes nothing, add "
+            "annotations={'readOnlyHint': True}; otherwise set readOnlyHint to False.",
             tool=tool,
-            fix="safe",
+            fix="none",
         )
 
 

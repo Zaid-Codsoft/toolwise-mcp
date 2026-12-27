@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Get the weather for a city. Use when the user asks about weather. Returns a forecast.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {"type": "string", "description": "City name, e.g. Lahore."},
+            "unit": {"type": "string", "description": "One of 'c' or 'f'."}
+          },
+          "required": ["city", "country"]
+        },
+        "annotations": {"readOnlyHint": true}
+      },
+      {"name": "run", "inputSchema": {"type": "object", "properties": {"q": {}}}}
+    ]
+  }
+}

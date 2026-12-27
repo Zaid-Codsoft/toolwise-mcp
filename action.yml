@@ -1,0 +1,98 @@
+name: toolwise-mcp
+description: Lint and score MCP tool definitions, with GitHub annotations, SARIF and a job summary.
+branding:
+  icon: check-square
+  color: green
+inputs:
+  target:
+    description: "Server to check: path.py[:attr] or module:attr. Empty uses [tool.toolwise] target."
+    default: ""
+  args:
+    description: "Extra arguments for `toolwise check`, for example `--min-score 80 --fail-on warning`."
+    default: ""
+  sarif:
+    description: "Write SARIF to toolwise.sarif and upload it to code scanning (needs security-events: write)."
+    default: "false"
+  python-version:
+    description: Python version used to run toolwise.
+    default: "3.12"
+  version:
+    description: "toolwise-mcp version to install. Empty installs the copy of the action itself."
+    default: ""
+outputs:
+  score:
+    description: Overall score, 0 to 100.
+    value: ${{ steps.score.outputs.score }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Install toolwise
+      shell: bash
+      env:
+        TOOLWISE_VERSION: ${{ inputs.version }}
+      run: |
+        if [ -n "$TOOLWISE_VERSION" ]; then
+          python -m pip install "toolwise-mcp==$TOOLWISE_VERSION"
+        else
+          python -m pip install "$GITHUB_ACTION_PATH"
+        fi
+    - name: Score
+      id: score
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        ARGS: ${{ inputs.args }}
+      run: |
+        target=()
+        if [ -n "$TARGET" ]; then target=("$TARGET"); fi
+        read -r -a extra <<< "$ARGS"
+        # score only understands rule and config flags, so pass those through
+        score_args=()
+        for ((i = 0; i < ${#extra[@]}; i++)); do
+          case "${extra[$i]}" in
+            --select|--ignore|--config) score_args+=("${extra[$i]}" "${extra[$((i + 1))]}"); i=$((i + 1)) ;;
+            --select=*|--ignore=*|--config=*) score_args+=("${extra[$i]}") ;;
+          esac
+        done
+        score=$(toolwise score "${target[@]}" "${score_args[@]}" | cut -d/ -f1 || true)
+        echo "score=${score:-0}" >> "$GITHUB_OUTPUT"
+        {
+          echo "### toolwise score: ${score:-0}/100"
+          echo
+          echo '```'
+          toolwise check "${target[@]}" "${extra[@]}" --format text 2>&1 || true
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+    - name: Write SARIF
+      id: sarif
+      if: inputs.sarif == 'true'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        ARGS: ${{ inputs.args }}
+      run: |
+        target=()
+        if [ -n "$TARGET" ]; then target=("$TARGET"); fi
+        read -r -a extra <<< "$ARGS"
+        toolwise check "${target[@]}" "${extra[@]}" --format sarif > toolwise.sarif || true
+        # an empty file means the server could not be loaded; the Check step shows why
+        if [ -s toolwise.sarif ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+    - name: Upload SARIF
+      if: inputs.sarif == 'true' && steps.sarif.outputs.ready == 'true'
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: toolwise.sarif
+        category: toolwise
+    - name: Check
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        ARGS: ${{ inputs.args }}
+      run: |
+        target=()
+        if [ -n "$TARGET" ]; then target=("$TARGET"); fi
+        read -r -a extra <<< "$ARGS"
+        toolwise check "${target[@]}" "${extra[@]}" --format github

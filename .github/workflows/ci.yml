@@ -20,6 +20,10 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy
+      - name: Rule docs are up to date
+        run: python -m toolwise.docs_gen --check
+      - name: toolwise checks its own clean fixture
+        run: toolwise check tests/fixtures/good_server.py
 
   test:
     strategy:
@@ -34,4 +38,14 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
-      - run: pytest --cov=toolwise --cov-report=term-missing
+      - run: pytest --cov=toolwise --cov-report=term-missing --cov-fail-under=90
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        id: toolwise
+        with:
+          target: tests/fixtures/good_server.py
+      - run: test "${{ steps.toolwise.outputs.score }}" = "100"

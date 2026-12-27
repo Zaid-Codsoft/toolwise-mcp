@@ -16,20 +16,19 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from toolwise.loaders.errors import LoadError
 from toolwise.model import ParamDef, ServerModel, SourceLocation, ToolDef
 
-_SUPPRESS_RE = re.compile(r"toolwise:\s*disable=([A-Za-z0-9_,\s]+)")
+# rule ids separated by commas, never across a line break
+_SUPPRESS_RE = re.compile(r"toolwise:[ \t]*disable=([A-Za-z0-9_]+(?:[ \t]*,[ \t]*[A-Za-z0-9_]+)*)")
 _ARGS_HEADER_RE = re.compile(r"^\s*(Args|Arguments|Parameters|Params)\s*:\s*$")
 _ARG_LINE_RE = re.compile(r"^\s*(\*{0,2}\w+)\s*(\([^)]*\))?\s*:\s*(.*)$")
 _RETURNS_HEADER_RE = re.compile(r"^\s*(Returns|Return|Yields)\s*:\s*(.*)$")
 _SECTION_RE = re.compile(r"^\s*[A-Z][A-Za-z ]+:\s*$")
 _UNTYPED = {"Any", "typing.Any", "object", "t.Any"}
+SERVER_CLASSES = {"FastMCP", "MCPServer"}  # fastmcp / mcp 1.x, and mcp 2.x
 _SKIPPED_PARAMS = {"self", "cls"}
 _CONTEXT_TYPES = ("Context",)
-
-
-class LoadError(Exception):
-    """The target could not be found or parsed."""
 
 
 def resolve_target(target: str, cwd: Path | None = None) -> tuple[Path, str | None]:
@@ -87,6 +86,12 @@ def load_static(target: str, cwd: Path | None = None) -> ServerModel:
         _read_tool(node, decorator, lines, display_path)
         for node, decorator in _tool_functions(tree, server_names)
     ]
+    if not tools:  # a silent "0 tools, score 100" would pass CI by mistake
+        raise LoadError(
+            f"No tools found in {path}. toolwise looks for functions decorated with "
+            "@<server>.tool where <server> is a FastMCP or MCPServer instance. "
+            "If tools are registered another way, try --import or a live mode."
+        )
     return ServerModel(source=str(display_path), tools=tools)
 
 
@@ -97,8 +102,23 @@ def _display_path(path: Path, cwd: Path) -> Path:
         return path
 
 
+def _server_classes(tree: ast.Module) -> set[str]:
+    """``FastMCP`` and ``MCPServer``, plus any alias they are imported under."""
+    classes = set(SERVER_CLASSES)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in SERVER_CLASSES and alias.asname:
+                    classes.add(alias.asname)
+    return classes
+
+
 def _find_server_names(tree: ast.Module) -> set[str]:
-    """Names assigned from a ``FastMCP(...)`` (or ``*.FastMCP(...)``) call."""
+    """Names assigned from a ``FastMCP(...)`` or ``MCPServer(...)`` call (also ``mod.FastMCP``).
+
+    ``self.mcp = FastMCP(...)`` registers ``mcp``, matching decorators like ``@self.mcp.tool``.
+    """
+    classes = _server_classes(tree)
     names: set[str] = set()
     for node in ast.walk(tree):
         value: ast.expr | None
@@ -109,8 +129,12 @@ def _find_server_names(tree: ast.Module) -> set[str]:
             value, targets = node.value, [node.target]
         else:
             continue
-        if isinstance(value, ast.Call) and _call_name(value.func).endswith("FastMCP"):
-            names.update(t.id for t in targets if isinstance(t, ast.Name))
+        if isinstance(value, ast.Call) and _call_name(value.func) in classes:
+            for t in targets:
+                if isinstance(t, ast.Name):
+                    names.add(t.id)
+                elif isinstance(t, ast.Attribute):
+                    names.add(t.attr)
     return names
 
 
@@ -136,11 +160,20 @@ def _tool_functions(
             if (
                 isinstance(target, ast.Attribute)
                 and target.attr == "tool"
-                and isinstance(target.value, ast.Name)
-                and (not server_names or target.value.id in server_names)
+                and (owner := _owner_name(target.value)) is not None
+                and (not server_names or owner in server_names)
             ):
                 yield node, decorator
                 break
+
+
+def _owner_name(node: ast.expr) -> str | None:
+    """``mcp`` for ``@mcp.tool``, and also for ``@self.mcp.tool`` or ``@app.mcp.tool``."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
 
 
 def _read_tool(node: FunctionNode, decorator: ast.expr, lines: list[str], path: Path) -> ToolDef:
@@ -149,7 +182,8 @@ def _read_tool(node: FunctionNode, decorator: ast.expr, lines: list[str], path: 
     description = _str_value(kwargs.get("description"))
     if description is None and docstring:
         description = docstring
-    name = _str_value(kwargs.get("name")) or node.name
+    positional = decorator.args[0] if isinstance(decorator, ast.Call) and decorator.args else None
+    name = _str_value(kwargs.get("name")) or _str_value(positional) or node.name
     doc_params = _docstring_params(docstring or "")
     params = list(_read_params(node, doc_params, path))
     first_line = min([node.lineno, *(d.lineno for d in node.decorator_list)])

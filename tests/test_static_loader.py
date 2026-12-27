@@ -78,3 +78,28 @@ def test_syntax_error(tmp_path: Path) -> None:
     bad.write_text("def (:\n")
     with pytest.raises(LoadError, match="Could not parse"):
         load_static(str(bad))
+
+
+def test_loader_edge_cases(tmp_path: Path) -> None:
+    path = tmp_path / "s.py"
+    path.write_text(
+        "from fastmcp import FastMCP as F\nmcp = F('x')\n\n"
+        "@mcp.tool('custom_name')  # toolwise: disable=TW401\n"
+        "async def delete_order(order_id: str) -> str:\n"
+        '    """Delete an order.\n\n    toolwise: disable=TW103, TW104\n    """\n'
+        "    return ''\n\n\n"
+        "class S:\n    def __init__(self) -> None:\n        self.mcp = F('y')\n\n"
+        "        @self.mcp.tool()\n        def list_things() -> list[str]:\n            return []\n"
+    )
+    server = load_static(f"{path}:mcp")
+    first, second = server.tools
+    assert first.name == "custom_name" and first.function_name == "delete_order"
+    assert first.suppressed == frozenset({"TW401", "TW103", "TW104"})
+    assert second.name == "list_things"
+
+
+def test_no_tools_is_a_load_error(tmp_path: Path) -> None:
+    path = tmp_path / "s.py"
+    path.write_text("x = 1\n")
+    with pytest.raises(LoadError, match="No tools found"):
+        load_static(str(path))
