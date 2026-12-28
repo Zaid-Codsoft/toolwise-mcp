@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from toolwise.loaders.errors import LoadError
+from toolwise.loaders.parsing import parse_source
 from toolwise.loaders.project import MAX_DEPTH, Module, Project, Registration
 from toolwise.model import ParamDef, PromptDef, ResourceDef, ServerModel, SourceLocation, ToolDef
 
@@ -102,7 +103,7 @@ def load_static(
     except (OSError, UnicodeDecodeError) as exc:
         raise LoadError(f"Could not read {path}: {exc}") from exc
     try:
-        tree = ast.parse(source, filename=str(path))
+        tree = parse_source(source, str(path))
     except SyntaxError as exc:
         raise LoadError(f"Could not parse {path}: {exc.msg} (line {exc.lineno})") from exc
     except (ValueError, RecursionError, MemoryError) as exc:  # null bytes, nested too deeply

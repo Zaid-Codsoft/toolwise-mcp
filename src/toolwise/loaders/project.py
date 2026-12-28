@@ -24,6 +24,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from toolwise.loaders.parsing import parse_source
+
 MAX_FILES = 50
 MAX_FILE_BYTES = 1_000_000
 _PROJECT_MARKERS = ("pyproject.toml", "setup.cfg", "setup.py", ".git")
@@ -154,7 +156,7 @@ class Project:
                 return None
             else:
                 source = path.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=str(path))
+            tree = parse_source(source, str(path))
         except (OSError, SyntaxError, UnicodeDecodeError, ValueError, RecursionError, MemoryError):
             self._cache[path] = None
             return None

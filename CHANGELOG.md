@@ -64,6 +64,8 @@ Fixes found in review of the above:
 - A target file that is not UTF-8, or nested too deeply for Python's parser, is a load error
   (exit 3) instead of a crash; an imported module like that is skipped, so one such file can
   no longer stop a whole scoreboard run.
+- Python files are parsed on a thread with a large stack, so a very long expression chain is
+  a load error instead of a stack overflow that killed the process on Windows.
 
 TypeScript servers and editors:
 

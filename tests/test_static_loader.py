@@ -250,3 +250,31 @@ def test_unreadable_sources_are_load_errors(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert [t.name for t in load_static(str(server), cwd=tmp_path).tools] == ["f"]
+
+
+def test_deep_source_on_a_small_stack_is_a_load_error(tmp_path: Path) -> None:
+    """A long operator chain overflowed the C stack inside ast.parse on Windows (1 MB main
+    thread stack) and killed the process. Parsing runs on a large-stack thread now, so the
+    same file gives a LoadError even when the caller's own stack is small."""
+    import threading
+
+    wide = tmp_path / "wide.py"
+    wide.write_text("x = " + "+".join(["1"] * 100_000) + "\n", encoding="utf-8")
+    outcome: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            load_static(str(wide))
+            outcome["result"] = "loaded"
+        except LoadError as exc:
+            outcome["result"] = exc
+
+    previous = threading.stack_size()
+    threading.stack_size(512 * 1024)
+    try:
+        worker = threading.Thread(target=run)
+        worker.start()
+    finally:
+        threading.stack_size(previous)
+    worker.join()
+    assert isinstance(outcome.get("result"), LoadError)
