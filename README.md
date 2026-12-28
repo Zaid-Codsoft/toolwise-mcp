@@ -3,6 +3,7 @@
 **Check and fix the quality of MCP tool definitions. Like ruff, for MCP servers.**
 
 [![CI](https://github.com/Zaid-Codsoft/toolwise-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Zaid-Codsoft/toolwise-mcp/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/toolwise-mcp?include_prereleases)](https://pypi.org/project/toolwise-mcp/)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 
@@ -11,7 +12,7 @@ toolwise reads the tools of a Model Context Protocol (MCP) server, finds the pro
 LLMs choose tools by reading only their names, descriptions and input schemas. A missing description, an undocumented parameter or a delete tool with no `destructiveHint` means the model guesses. toolwise catches that before you ship.
 
 ```bash
-pip install toolwise-mcp
+pip install --pre toolwise-mcp   # --pre while 1.0 is a release candidate
 toolwise check server.py        # find problems and get a score
 toolwise check server.py --fix  # fix the safe ones
 ```
@@ -29,10 +30,12 @@ toolwise check server.py --fix  # fix the safe ones
 ## Install
 
 ```bash
-pip install toolwise-mcp            # static checks and --fix
-pip install "toolwise-mcp[live]"    # also check a running server (any language)
-pip install "toolwise-mcp[llm]"     # also draft new descriptions with --llm-rewrite
+pip install --pre toolwise-mcp            # static checks and --fix
+pip install --pre "toolwise-mcp[live]"    # also check a running server (any language)
+pip install --pre "toolwise-mcp[llm]"     # also draft new descriptions with --llm-rewrite
 ```
+
+The current release is a release candidate (1.0.0rc1), so pip needs `--pre` until 1.0.0 is out.
 
 From source:
 
