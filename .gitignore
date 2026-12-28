@@ -9,3 +9,6 @@ dist/
 .ruff_cache/
 .coverage
 htmlcov/
+editors/vscode/node_modules/
+editors/vscode/out/
+*.vsix

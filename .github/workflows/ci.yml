@@ -23,8 +23,10 @@ jobs:
       - run: mypy
       - name: Rule docs are up to date
         run: python -m toolwise.docs_gen --check
-      - name: toolwise checks its own clean fixture
-        run: toolwise check tests/fixtures/good_server.py
+      - name: toolwise checks its own clean fixtures
+        run: |
+          toolwise check tests/fixtures/good_server.py
+          toolwise check tests/fixtures/good_server.ts
 
   test:
     strategy:
@@ -38,6 +40,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      # dev includes the ts and lsp extras, so their tests run on every OS
       - run: pip install -e ".[dev]"
       - run: pytest --cov=toolwise --cov-report=term-missing --cov-fail-under=90
 
@@ -50,3 +53,20 @@ jobs:
         with:
           target: tests/fixtures/good_server.py
       - run: test "${{ steps.toolwise.outputs.score }}" = "100"
+
+  vscode-extension:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+      - run: npm run compile
+      - name: The extension packages (the .vsix is not uploaded or published)
+        run: npx @vscode/vsce package --out toolwise.vsix

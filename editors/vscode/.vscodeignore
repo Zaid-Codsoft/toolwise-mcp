@@ -1,0 +1,7 @@
+src/**
+out/**/*.map
+tsconfig.json
+node_modules/.bin/**
+node_modules/@vscode/vsce/**
+**/*.vsix
+.gitignore

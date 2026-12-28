@@ -1,0 +1,70 @@
+{
+  "name": "toolwise",
+  "displayName": "toolwise: MCP server linter",
+  "description": "Shows toolwise findings for MCP server tool definitions (Python and TypeScript) as you type, with quick fixes.",
+  "version": "1.0.0",
+  "publisher": "zaid-codsoft",
+  "author": "Zaid Basharat",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Zaid-Codsoft/toolwise-mcp",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/Zaid-Codsoft/toolwise-mcp/issues"
+  },
+  "homepage": "https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/editors.md",
+  "keywords": ["mcp", "model context protocol", "linter", "fastmcp", "mcp server"],
+  "categories": ["Linters"],
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "activationEvents": [
+    "onLanguage:python",
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onLanguage:javascript",
+    "onLanguage:javascriptreact"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "toolwise",
+      "properties": {
+        "toolwise.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check MCP server files with toolwise."
+        },
+        "toolwise.path": {
+          "type": "string",
+          "default": "toolwise",
+          "description": "The toolwise executable. Install it with: pip install \"toolwise-mcp[lsp,ts]\"",
+          "scope": "machine-overridable"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "toolwise.restart",
+        "title": "toolwise: Restart the language server"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package",
+    "vscode:prepublish": "npm run compile"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "@types/vscode": "~1.82.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.9.0"
+  }
+}
