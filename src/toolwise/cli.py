@@ -1,4 +1,5 @@
-"""Command line interface: ``check``, ``score``, ``badge``, ``rules``, ``explain`` and ``init``."""
+"""Command line interface: ``check``, ``score``, ``badge``, ``rules``, ``explain``, ``lsp`` and
+``init``."""
 
 from __future__ import annotations
 
@@ -254,6 +255,19 @@ def explain(rule_id: Annotated[str, typer.Argument(help="Rule id, e.g. TW201.")]
     typer.echo(rule.summary)
     typer.echo(f"Score dimension: {rule.dimension}. Fix: {rule.fixable}")
     typer.echo(f"Docs: {DOCS_URL}#{rule.id.lower()}")
+
+
+@app.command()
+def lsp() -> None:
+    """Start the language server on stdin/stdout, for editors (needs the lsp extra)."""
+    try:
+        from toolwise.lsp import serve
+    except ImportError as exc:
+        typer.echo(
+            f'toolwise lsp needs the lsp extra: pip install "toolwise-mcp[lsp]" ({exc})', err=True
+        )
+        raise typer.Exit(EXIT_USAGE) from exc
+    serve()
 
 
 INIT_CONFIG = """

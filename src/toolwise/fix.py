@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import difflib
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -76,10 +77,21 @@ class FileFix:
 
 
 def plan_fixes(
-    result: CheckResult, root: Path | None = None, *, unsafe: bool = False
+    result: CheckResult,
+    root: Path | None = None,
+    *,
+    unsafe: bool = False,
+    sources: Mapping[Path, str] | None = None,
 ) -> list[FileFix]:
     """Build the fixed source of every file that has safe findings (and unsafe ones too
-    when ``unsafe`` is set). Writes nothing."""
+    when ``unsafe`` is set). Writes nothing. ``sources`` holds unsaved editor text that
+    replaces what is on disk (language server)."""
+    texts = {p.resolve(): text for p, text in (sources or {}).items()}
+
+    def read(path: Path) -> str:
+        resolved = path.resolve()
+        return texts[resolved] if resolved in texts else path.read_text(encoding="utf-8")
+
     allowed = {"safe", "unsafe"} if unsafe else {"safe"}
     root = root or Path.cwd()
     # keyed by the line of the ``def`` keyword, so a method or helper that happens to share
@@ -95,6 +107,8 @@ def plan_fixes(
         tool = _tool_for(finding, result.server.tools)
         if tool is None or tool.origin != "static" or tool.location.file is None:
             continue
+        if tool.location.file.suffix != ".py":
+            continue  # only Python source is edited
         path = tool.location.file if tool.location.file.is_absolute() else root / tool.location.file
         if tool.location.line is None:
             continue
@@ -140,7 +154,7 @@ def plan_fixes(
 
     fixes: list[FileFix] = []
     for path, per_tool in edits_by_file.items():
-        original = path.read_text(encoding="utf-8")
+        original = read(path)
         refused: list[tuple[int, str, str]] = []
         fixed = _apply(original, {k: v for k, v in per_tool.items() if not v.empty()}, refused)
         applied = list(findings_by_file[path])
@@ -159,7 +173,7 @@ def plan_fixes(
         fixes.append(fix)
     for path, items in skipped.items():
         if path not in edits_by_file:
-            text = path.read_text(encoding="utf-8")
+            text = read(path)
             fixes.append(FileFix(path, text, text, [], items))
     return fixes
 
