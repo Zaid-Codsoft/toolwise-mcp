@@ -92,6 +92,9 @@ runs:
           esac
         done
         ref="$BASE"
+        case "$ref" in
+          -*|origin/-*) echo "::error title=toolwise::The base input must be a git ref, not an option."; exit 1 ;;
+        esac
         if ! git rev-parse --verify --quiet "$ref^{commit}" > /dev/null; then
           # a shallow checkout: fetch the base branch or commit
           name="${ref#origin/}"

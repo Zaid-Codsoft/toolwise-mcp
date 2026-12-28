@@ -42,7 +42,8 @@ base score.
 ```
 
 With a shallow checkout the action fetches the base commit itself. The comparison never fails
-the job; the normal check still does.
+the job (except for a `base` that starts with `-`, which is refused); the normal check still
+does.
 
 To fail a pull request only when it makes things worse, run the comparison yourself:
 
