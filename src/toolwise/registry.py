@@ -16,8 +16,11 @@ Set ``TOOLWISE_REGISTRY_URL`` to use another registry that implements the same A
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import re
+import shlex
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -95,23 +98,25 @@ def fetch(url: str, timeout: float = 20.0) -> Any:
     """GET a JSON document. Tests replace this function."""
     if not url.startswith(("https://", "http://")):
         raise RegistryError(f"Only http(s) registry URLs are supported: {url}")
-    request = urllib.request.Request(
-        url, headers={"Accept": "application/json", "User-Agent": f"toolwise/{__version__}"}
-    )
     try:
+        request = urllib.request.Request(
+            url, headers={"Accept": "application/json", "User-Agent": f"toolwise/{__version__}"}
+        )
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise RegistryError(f"Not found in the registry: {url}") from exc
         raise RegistryError(f"The registry answered HTTP {exc.code} for {url}") from exc
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+    except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as exc:
         raise RegistryError(f"Could not reach the registry at {url}: {exc}") from exc
+    except ValueError as exc:  # a malformed URL, e.g. "http://[::1"
+        raise RegistryError(f"Not a valid registry URL: {url}: {exc}") from exc
     if len(body) > MAX_RESPONSE_BYTES:
         raise RegistryError(f"The registry response is larger than {MAX_RESPONSE_BYTES} bytes")
     try:
         return json.loads(body)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:  # not JSON, not UTF-8, or nested too deeply
         raise RegistryError(f"The registry did not return JSON: {exc}") from exc
 
 
@@ -141,7 +146,7 @@ def parse_entry(data: Any) -> RegistryEntry:
     if not isinstance(official, dict):
         official = {}
     return RegistryEntry(
-        name=server["name"],
+        name=_CONTROL.sub("", server["name"]),
         version=_str(server.get("version")),
         description=_str(server.get("description")),
         repository_url=_str(repo.get("url")),
@@ -152,8 +157,13 @@ def parse_entry(data: Any) -> RegistryEntry:
     )
 
 
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
 def _str(value: Any) -> str | None:
-    return value if isinstance(value, str) and value else None
+    """A non-empty string from the entry. Control characters (terminal escapes) are removed,
+    since entries are written by anyone and get printed."""
+    return (_CONTROL.sub("", value) or None) if isinstance(value, str) else None
 
 
 def _list(value: Any) -> list[dict[str, Any]]:
@@ -179,9 +189,9 @@ def _remote(data: dict[str, Any]) -> Remote | None:
     if kind is None or url is None:
         return None
     required = [
-        h["name"]
+        name
         for h in _list(data.get("headers"))
-        if isinstance(h.get("name"), str) and h.get("isRequired")
+        if (name := _str(h.get("name"))) is not None and h.get("isRequired")
     ]
     return Remote(type=kind, url=url, required_headers=required)
 
@@ -189,12 +199,13 @@ def _remote(data: dict[str, Any]) -> Remote | None:
 def _package_command(package: Package) -> str | None:
     """A command that starts the package over stdio, for ``--stdio``. It runs the package."""
     pinned = package.version
+    # Entries are untrusted: quote what they give, since users copy these commands.
     if package.registry_type == "npm":
-        return f"npx -y {package.identifier}{'@' + pinned if pinned else ''}"
+        return f"npx -y {shlex.quote(package.identifier + ('@' + pinned if pinned else ''))}"
     if package.registry_type == "pypi":
-        return f"uvx {package.identifier}{'==' + pinned if pinned else ''}"
+        return f"uvx {shlex.quote(package.identifier + ('==' + pinned if pinned else ''))}"
     if package.registry_type == "oci":
-        return f"docker run -i --rm {package.identifier}"
+        return f"docker run -i --rm {shlex.quote(package.identifier)}"
     return None
 
 
@@ -210,11 +221,13 @@ def explain(entry: RegistryEntry) -> str:
     steps = 0
     if entry.repository_url:
         steps += 1
-        folder = entry.repository_subfolder or "."
+        folder = (entry.repository_subfolder or "").strip("/")
+        if folder in ("", ".") or ".." in folder.split("/"):
+            folder = ""
         lines += [
             f"{steps}. From source, without running anything (static mode):",
-            f"     git clone --depth 1 {entry.repository_url} server-src",
-            f"     cd server-src/{folder}".rstrip("/."),
+            f"     git clone --depth 1 -- {shlex.quote(entry.repository_url)} server-src",
+            f"     cd {shlex.quote('server-src/' + folder if folder else 'server-src')}",
             "     toolwise check <the file that creates the server: server.py, src/index.ts>",
         ]
     for package in entry.packages:
@@ -227,7 +240,7 @@ def explain(entry: RegistryEntry) -> str:
         lines += [
             f"{steps}. From the {package.registry_type} package "
             "(live mode; this RUNS the package):",
-            f'     toolwise check --stdio "{command}"',
+            f"     toolwise check --stdio {shlex.quote(command)}",
         ]
     for remote in entry.remotes:
         steps += 1
@@ -241,10 +254,11 @@ def explain(entry: RegistryEntry) -> str:
                 "toolwise check --url URL"
             )
         else:
-            headers = " ".join(f'--header "{h}=env:VAR"' for h in remote.required_headers)
-            lines.append(
-                f"{steps}. The remote: toolwise check --url {remote.url} {headers}".rstrip()
+            headers = " ".join(
+                f"--header {shlex.quote(h + '=env:VAR')}" for h in remote.required_headers
             )
+            command = f"toolwise check --url {shlex.quote(remote.url)} {headers}".rstrip()
+            lines.append(f"{steps}. The remote: {command}")
     if steps == 0:
         lines.append("   The entry lists no repository, package or remote toolwise can use.")
     return "\n".join(lines)

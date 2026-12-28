@@ -90,11 +90,11 @@ def test_packages_are_explained_not_run(fetched: dict[str, Any], live: list[Live
     out = result.output
     assert "io.github.example/notes 0.4.1" in out
     assert "Registry status: deprecated" in out
-    assert "git clone --depth 1 https://github.com/example/mcp-servers server-src" in out
+    assert "git clone --depth 1 -- https://github.com/example/mcp-servers server-src" in out
     assert "cd server-src/src/notes" in out
-    assert 'toolwise check --stdio "npx -y @example/notes-mcp@0.4.1"' in out
-    assert 'toolwise check --stdio "uvx notes-mcp==0.4.1"' in out
-    assert 'toolwise check --stdio "docker run -i --rm docker.io/example/notes-mcp:0.4.1"' in out
+    assert "toolwise check --stdio 'npx -y @example/notes-mcp@0.4.1'" in out
+    assert "toolwise check --stdio 'uvx notes-mcp==0.4.1'" in out
+    assert "toolwise check --stdio 'docker run -i --rm docker.io/example/notes-mcp:0.4.1'" in out
     assert "Example.Notes" not in out  # no known command for nuget
     assert "notes-http" not in out  # not a stdio package
     assert "this RUNS the package" in out
@@ -109,7 +109,7 @@ def test_remote_that_needs_a_header(
     assert result.exit_code == EXIT_LOAD
     assert live == []
     assert "has URL variables" in result.output
-    assert '--header "Authorization=env:VAR"' in result.output
+    assert "--header Authorization=env:VAR" in result.output
 
     result = runner.invoke(
         app, ["check", "--registry", "com.example/crm", "--header", "Authorization=env:CRM"]
@@ -181,3 +181,47 @@ def test_lookup_parses_a_bare_server_json(monkeypatch: pytest.MonkeyPatch) -> No
     assert [r.type for r in found.remotes] == ["sse", "streamable-http"]
     assert registry.explain(found).count("toolwise check") >= 2
     assert "sse remote https://weather.example.com/sse is not supported" in registry.explain(found)
+
+
+def test_fetch_survives_malformed_responses(monkeypatch: pytest.MonkeyPatch) -> None:
+    for body in (b"\xff\xfe{", b"[" * 100_000):  # not UTF-8; nested past the recursion limit
+        monkeypatch.setattr(
+            registry.urllib.request, "urlopen", lambda *a, b=body, **k: _Response(b)
+        )
+        with pytest.raises(registry.RegistryError, match="did not return JSON"):
+            registry.fetch("https://r.example/x")
+
+    def cut_off(*args: object, **kwargs: object) -> None:
+        raise registry.http.client.RemoteDisconnected("closed")
+
+    monkeypatch.setattr(registry.urllib.request, "urlopen", cut_off)
+    with pytest.raises(registry.RegistryError, match="Could not reach"):
+        registry.fetch("https://r.example/x")
+    monkeypatch.undo()
+    with pytest.raises(registry.RegistryError, match="Not a valid registry URL"):
+        registry.fetch("http://[::1")
+
+
+def test_hostile_entry_gives_quoted_commands() -> None:
+    hostile = {
+        "server": {
+            "name": "a/b\x1b[2J",
+            "repository": {"url": "--upload-pack=touch /tmp/x", "subfolder": "../../etc"},
+            "packages": [
+                {"registryType": "npm", "identifier": "x; rm -rf ~", "version": "1$(id)"},
+            ],
+            "remotes": [
+                {
+                    "type": "streamable-http",
+                    "url": "https://e.example/$(id)",
+                    "headers": [{"name": "A\x1b]0;x", "isRequired": True}],
+                }
+            ],
+        }
+    }
+    text = registry.explain(registry.parse_entry(hostile))
+    assert "\x1b" not in text
+    assert "git clone --depth 1 -- '--upload-pack=touch /tmp/x' server-src" in text
+    assert "     cd server-src\n" in text  # a subfolder with .. is not offered
+    assert "toolwise check --stdio 'npx -y '\"'\"'x; rm -rf ~@1$(id)'\"'\"''" in text
+    assert "--url 'https://e.example/$(id)'" in text
