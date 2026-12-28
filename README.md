@@ -12,7 +12,7 @@ toolwise reads the tools of a Model Context Protocol (MCP) server, finds the pro
 LLMs choose tools by reading only their names, descriptions and input schemas. A missing description, an undocumented parameter or a delete tool with no `destructiveHint` means the model guesses. toolwise catches that before you ship.
 
 ```bash
-pip install --pre toolwise-mcp   # --pre while 1.0 is a release candidate
+pip install toolwise-mcp
 toolwise check server.py        # find problems and get a score
 toolwise check server.py --fix  # fix the safe ones
 ```
@@ -30,12 +30,10 @@ toolwise check server.py --fix  # fix the safe ones
 ## Install
 
 ```bash
-pip install --pre toolwise-mcp            # static checks and --fix
-pip install --pre "toolwise-mcp[live]"    # also check a running server (any language)
-pip install --pre "toolwise-mcp[llm]"     # also draft new descriptions with --llm-rewrite
+pip install toolwise-mcp            # static checks and --fix
+pip install "toolwise-mcp[live]"    # also check a running server (any language)
+pip install "toolwise-mcp[llm]"     # also draft new descriptions with --llm-rewrite
 ```
-
-The current release is a release candidate (1.0.0rc2), so pip needs `--pre` until 1.0.0 is out.
 
 From source:
 
@@ -61,7 +59,7 @@ toolwise explain TW201
 toolwise init server.py:mcp              # write [tool.toolwise] and a pre-commit hook
 ```
 
-By default toolwise reads your code with Python's `ast` module. It **never imports or runs your server**, so it is safe to run on any code, in CI, without the server's dependencies.
+By default toolwise reads your code with Python's `ast` module. It **never imports or runs your server**, so it is safe to run on any code, in CI, without the server's dependencies. When tools are registered in other modules of your project (a `register_tools(mcp)` function, `mcp.tool(fn)` with an imported function, `Tool.from_function(...)`, `mcp.mount(sub_server)`), toolwise follows those imports too, reading only files inside the project.
 
 Other ways to load tools:
 

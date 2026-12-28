@@ -9,8 +9,8 @@ changes as people use the tool, so treat dates as targets, not promises.
 - [x] Publish `toolwise-mcp` to PyPI (trusted publishing from a GitHub Actions workflow)
 - [ ] Set the repo description and topics so people searching for an MCP linter find it
 - [x] Run toolwise on real open source MCP servers and fix false positives ([results](docs/real-world-results.md))
-- [ ] Follow imports inside a package, for servers that register tools from other modules
-- [ ] Tag `v1.0.0` once that run is clean
+- [x] Follow imports inside a package, for servers that register tools from other modules
+- [ ] Tag `v1.0.0` (code is ready: version 1.0.0, all real-world servers load)
 
 ## Next: 1.1, prove the score means something
 

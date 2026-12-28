@@ -14,4 +14,4 @@ __all__ = [
     "check_server",
 ]
 
-__version__ = "1.0.0rc2"
+__version__ = "1.0.0"

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "toolwise-mcp"
-version = "1.0.0rc2"
+version = "1.0.0"
 description = "Linter, validator and auto-fixer for MCP server tool definitions. Like ruff, for MCP servers."
 readme = "README.md"
 license = "Apache-2.0"
@@ -17,7 +17,7 @@ keywords = [
   "tool-descriptions", "prompt-injection", "static-analysis",
 ]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
   "Intended Audience :: Developers",
   "Programming Language :: Python :: 3",

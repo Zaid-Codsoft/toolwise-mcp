@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.0
+
+- Static mode follows imports inside the project, so tools registered from other modules are
+  found: `register_tools(mcp)` functions, classes that call `mcp.tool(self.method)`,
+  `mcp.tool(fn)` / `mcp.add_tool(fn)` with imported functions, `Tool.from_function(...)` objects,
+  `mcp.mount(sub_server, prefix=...)` and loops over a module's `__all__`. Files are parsed,
+  never imported, and only inside the project (never `site-packages`); at most 50 files and
+  5 levels deep. Findings point at the file and line where each tool is defined, and `--fix`
+  edits that file.
+- Standalone `fastmcp` servers: the description is the docstring text before the first
+  section (`Args:`, `Returns:`, NumPy or Sphinx), as fastmcp sends it.
+- `Prompt.from_function` and other non-tool objects are not taken for tools.
+- All 18 real-world server files now load ([results](docs/real-world-results.md)).
+
 ## 1.0.0rc2
 
 Fixes from running toolwise on real MCP servers ([results](docs/real-world-results.md)):
