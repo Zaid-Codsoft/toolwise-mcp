@@ -346,3 +346,19 @@ def test_live_low_level_server_with_only_resources(tmp_path: Path) -> None:
     script.write_text(LOW_LEVEL_RESOURCES_ONLY, encoding="utf-8")
     server = load_live(LiveTarget(stdio=f'"{sys.executable}" "{script}"', timeout=60))
     assert server.tools == [] and [r.uri for r in server.resources] == ["file:///a"]
+
+
+def test_live_errors_name_the_real_cause() -> None:
+    """anyio task groups wrap the real error; the message shows the inner one."""
+    from toolwise.loaders.live import _innermost
+
+    class Group(Exception):  # stands in for ExceptionGroup, which 3.10 does not have
+        def __init__(self, message: str, exceptions: list[BaseException]) -> None:
+            super().__init__(message)
+            self.exceptions = tuple(exceptions)
+
+    inner = ConnectionError("403 Forbidden")
+    group = Group("unhandled errors in a TaskGroup", [inner])
+    assert _innermost(Group("outer", [group])) is inner
+    plain = ValueError("x")
+    assert _innermost(plain) is plain

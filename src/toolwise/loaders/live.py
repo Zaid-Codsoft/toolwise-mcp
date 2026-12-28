@@ -83,6 +83,18 @@ def mask(text: str, secrets: Mapping[str, str]) -> str:
     return text
 
 
+def _innermost(exc: BaseException) -> BaseException:
+    """The first leaf of an exception group (anyio task groups wrap the real error)."""
+    while True:
+        inner = getattr(exc, "exceptions", None)
+        if not isinstance(inner, (list, tuple)) or len(inner) == 0:
+            return exc
+        first = inner[0]
+        if not isinstance(first, BaseException):
+            return exc
+        exc = first
+
+
 def load_live(target: LiveTarget) -> ServerModel:
     try:
         import anyio
@@ -99,7 +111,12 @@ def load_live(target: LiveTarget) -> ServerModel:
             f"Timed out after {target.timeout:g}s talking to {target.describe()}"
         ) from exc
     except Exception as exc:
-        detail = mask(f"{type(exc).__name__}: {exc}", target.headers)
+        cause = _innermost(exc)
+        if isinstance(cause, TimeoutError):
+            raise LoadError(
+                f"Timed out after {target.timeout:g}s talking to {target.describe()}"
+            ) from exc
+        detail = mask(f"{type(cause).__name__}: {cause}", target.headers)
         raise LoadError(f"Could not list tools from {target.describe()}: {detail}") from exc
     return server_from_entries(
         listed["tools"],

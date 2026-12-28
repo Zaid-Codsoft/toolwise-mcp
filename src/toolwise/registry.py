@@ -191,7 +191,10 @@ def _remote(data: dict[str, Any]) -> Remote | None:
     required = [
         name
         for h in _list(data.get("headers"))
-        if (name := _str(h.get("name"))) is not None and h.get("isRequired")
+        # Real entries often mark an auth header only as a secret (GitHub's Authorization
+        # header has isSecret and no isRequired), and the server refuses a call without it.
+        if (name := _str(h.get("name"))) is not None
+        and (h.get("isRequired") is True or h.get("isSecret") is True)
     ]
     return Remote(type=kind, url=url, required_headers=required)
 

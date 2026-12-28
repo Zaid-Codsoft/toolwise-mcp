@@ -225,3 +225,40 @@ def test_hostile_entry_gives_quoted_commands() -> None:
     assert "     cd server-src\n" in text  # a subfolder with .. is not offered
     assert "toolwise check --stdio 'npx -y '\"'\"'x; rm -rf ~@1$(id)'\"'\"''" in text
     assert "--url 'https://e.example/$(id)'" in text
+
+
+def test_secret_header_counts_as_needed() -> None:
+    """Shape of the live GitHub entry: the Authorization header has isSecret and no
+    isRequired. Without the header the remote refuses, so it must be asked for."""
+    entry = registry.parse_entry(
+        {
+            "server": {
+                "name": "io.github.github/github-mcp-server",
+                "version": "2.4.2",
+                "remotes": [
+                    {
+                        "type": "streamable-http",
+                        "url": "https://api.githubcopilot.com/mcp/",
+                        "headers": [{"name": "Authorization", "isSecret": True}],
+                    }
+                ],
+            },
+            "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}},
+        }
+    )
+    assert entry.remotes[0].required_headers == ["Authorization"]
+    optional = registry.parse_entry(
+        {
+            "server": {
+                "name": "a/b",
+                "remotes": [
+                    {
+                        "type": "streamable-http",
+                        "url": "https://example.com/mcp",
+                        "headers": [{"name": "X-Trace", "isSecret": False}],
+                    }
+                ],
+            }
+        }
+    )
+    assert optional.remotes[0].required_headers == []

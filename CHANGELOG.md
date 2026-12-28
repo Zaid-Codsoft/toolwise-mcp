@@ -66,6 +66,9 @@ Fixes found in review of the above:
   no longer stop a whole scoreboard run.
 - Python files are parsed on a thread with a large stack, so a very long expression chain is
   a load error instead of a stack overflow that killed the process on Windows.
+- `--registry` asks for a remote header marked `isSecret` as well as one marked `isRequired`
+  (the live GitHub entry marks its Authorization header only as a secret).
+- Live-mode errors show the underlying cause instead of "unhandled errors in a TaskGroup".
 
 TypeScript servers and editors:
 
