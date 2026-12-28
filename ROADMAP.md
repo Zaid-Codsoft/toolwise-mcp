@@ -19,18 +19,19 @@ The score is only useful if a higher score really means agents pick and call too
 - [ ] Evaluation harness: give an LLM a set of tasks and a server's tools, measure how often it
       picks the right tool with the right arguments, before and after `toolwise check --fix`
 - [ ] Publish the results (which rules matter most) and tune rule weights from them
-- [ ] Rules for resources and prompts, not only tools
-- [ ] Output schema checks: tools that return structured data without an `outputSchema`
-- [ ] Rule for error behaviour: descriptions that never say what happens on failure
-- [ ] Rule for overlapping tools: two tools whose descriptions are so close a model can't choose
+- [x] Rules for resources and prompts, not only tools (TW501, TW502, TW511, TW512)
+- [x] Output schema checks: tools that return structured data without an `outputSchema` (TW105)
+- [x] Rule for error behaviour: descriptions that never say what happens on failure (TW106)
+- [x] Rule for overlapping tools: two tools whose descriptions are so close a model can't choose (TW305)
 
 ## Later: 1.2, more servers and editors
 
 - [ ] Static source support for TypeScript MCP servers (`@modelcontextprotocol/sdk`), not only live mode
 - [ ] Language server, so problems show in VS Code and other editors as you type
 - [ ] VS Code extension built on it
-- [ ] `--fix` for more rules: parameter examples, enum types from prose (with a preview)
-- [ ] Config presets: `strict`, `recommended`, `minimal`
+- [x] Enum types from prose with `--fix-unsafe` (with a preview). Parameter examples are not
+      generated: toolwise does not invent text
+- [x] Config presets: `strict`, `recommended`, `minimal`
 
 ## Ideas, not planned yet
 

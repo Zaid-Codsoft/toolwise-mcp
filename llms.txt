@@ -1,6 +1,6 @@
 # toolwise
 
-> toolwise (PyPI: toolwise-mcp) is an open source linter, validator and auto-fixer for Model Context Protocol (MCP) server tool definitions. It checks tool names, descriptions, input schemas and annotations for problems that make AI agents choose or call tools wrongly, fixes the safe ones, and scores the server 0 to 100. Like ruff, for MCP servers.
+> toolwise (PyPI: toolwise-mcp) is an open source linter, validator and auto-fixer for Model Context Protocol (MCP) server tool definitions. It checks tool names, descriptions, input schemas and annotations (and resources and prompts) for problems that make AI agents choose or call tools wrongly, fixes the safe ones, and scores the server 0 to 100. Like ruff, for MCP servers.
 
 - Install: `pip install toolwise-mcp` (live mode: `pip install "toolwise-mcp[live]"`)
 - Check a FastMCP or MCP Python SDK server from source, without running it: `toolwise check server.py`
@@ -22,7 +22,7 @@
 ## Docs
 
 - [README](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/README.md): overview, usage, FAQ
-- [Rules](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/rules.md): all 15 rules (TW101 to TW403) with bad and good examples
+- [Rules](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/rules.md): all 22 rules (TW101 to TW512) with bad and good examples
 - [Configuration](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/configuration.md)
 - [CI guide](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/ci.md)
 - [JSON report format](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/json-report.md)

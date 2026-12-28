@@ -16,8 +16,8 @@ from toolwise.rules import tool_rule
 
 
 @tool_rule(
-    "XC001",
-    "no-internal-urls",
+    id="XC001",
+    name="no-internal-urls",
     category="description",
     severity=Severity.ERROR,
     summary="Descriptions must not leak internal hostnames.",
@@ -29,4 +29,6 @@ def no_internal_urls(tool, ctx):
 ```
 
 Use your own prefix (not `TW`) so ids never clash. `server_rule` works the same way but gets the
-whole `ServerModel`. A rule that raises is reported under `internal_errors` and does not stop the run. A plugin that fails to import is reported as a warning on stderr.
+whole `ServerModel`. `resource_rule` and `prompt_rule` run once per resource (or resource
+template) and once per prompt, and get a `ResourceDef` or `PromptDef`; pass it to
+`ctx.finding(..., resource=resource)` or `ctx.finding(..., prompt=prompt)`. A rule that raises is reported under `internal_errors` and does not stop the run. A plugin that fails to import is reported as a warning on stderr.

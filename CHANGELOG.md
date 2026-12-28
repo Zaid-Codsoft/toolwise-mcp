@@ -2,6 +2,50 @@
 
 ## 1.0.0
 
+New rules (22 in all):
+
+- Resources and prompts are loaded and checked, not only tools. Static mode reads
+  `@mcp.resource("uri")`, `@mcp.prompt()`, `mcp.prompt(fn)`, `mcp.add_prompt(...)`,
+  `Prompt.from_function(...)` / `Resource.from_function(...)` objects, also from other modules
+  of the project. Live mode calls `resources/list`, `resources/templates/list` and
+  `prompts/list` (paginated) only when the server advertises those capabilities, and never reads
+  a resource or gets a prompt. `--from-json` accepts `resources`, `resourceTemplates` and
+  `prompts` lists. New rules: TW501 resource-missing-description (warning), TW502
+  template-params-undocumented (info), TW511 prompt-missing-description (warning), TW512
+  prompt-argument-missing-description (info).
+- Resources and prompts get their own scores (`per_resource`, `per_prompt` in the JSON report)
+  and can only lower the server score, weighted by their share of all items. A server with only
+  tools scores as before.
+- TW105 untyped-return (info, output): a tool returns `dict`, `dict[str, Any]`, `Any`, a bare
+  `list` or has no return annotation, so it gets no useful output schema. Source only.
+- TW106 missing-error-behavior (info, behavior): a tool whose name starts with a write verb
+  (create, update, delete, send, put, ...) never says what happens on failure.
+- TW305 overlapping-tools (warning, purpose): two tools with names that mean the same thing
+  (`get_user` / `fetch_user`) or near-identical descriptions (80% of words shared, at least six
+  words each). Templated descriptions whose differing word is in the tool names, or is an
+  opposite (associate / disassociate), are not reported. At most 300 tools are compared.
+
+Fixes and configuration:
+
+- `--fix-unsafe`: also changes `str` to `Literal[...]` when the description lists the allowed
+  values exactly (TW204), adds the `Literal` import, and always shows the diff (`--diff
+  --fix-unsafe` only previews). Plain `--fix` stays safe-only and says how many such fixes it
+  held back. Findings carry `fix: "unsafe"` for these.
+- Config presets: `preset = "recommended"` (default), `"strict"` (fail on warnings, minimum
+  score 85, TW103/TW104/TW402 as warnings) or `"minimal"` (only error rules plus TW401 and
+  TW403). Settings in the file and command line flags win over the preset.
+- JSON report: added `counts`, `score.per_resource`, `score.per_prompt` and the `resource` /
+  `prompt` fields of findings. Still schema version 1.
+
+False positives found while checking the new rules on the 18 real-world servers, all fixed with
+tests:
+
+- TW204 no longer reports lists of examples ("e.g., 'en', 'es', 'fr'") as allowed values.
+- `description="text " + IMPORTED_CONSTANT + " text"` was not understood, so the docstring was
+  taken as the description. UPPER_CASE string constants imported from project files are now
+  read, and unknown parts of a `+` are kept as `...` (billing-cost-management: 50 tools now get
+  their real descriptions).
+
 - Static mode follows imports inside the project, so tools registered from other modules are
   found: `register_tools(mcp)` functions, classes that call `mcp.tool(self.method)`,
   `mcp.tool(fn)` / `mcp.add_tool(fn)` with imported functions, `Tool.from_function(...)` objects,
