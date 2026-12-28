@@ -7,6 +7,9 @@
 - Check a TypeScript or JavaScript server built with @modelcontextprotocol/sdk from source, without building or running it: `pip install "toolwise-mcp[ts]"`, then `toolwise check src/index.ts`
 - Editor support: `toolwise lsp` is a language server (`pip install "toolwise-mcp[lsp]"`) with diagnostics, quick fixes and "disable for this tool"; a VS Code extension is in editors/vscode
 - Apply safe fixes: `toolwise check server.py --fix` (preview with `--diff`)
+- Compare with a git ref or a saved report: `toolwise check server.py --base origin/main --fail-on-regression`, `toolwise diff old.json new.json`; the GitHub Action's `base` input shows "score 82 -> 87" on pull requests
+- Check a server listed in the MCP Registry: `toolwise check --registry io.github.owner/server`
+- Plugin rule packs through the `toolwise.rules` entry point (example: examples/toolwise-plugin-example)
 - Check a server in any language: `toolwise check --stdio "node build/index.js"` or `--url https://host/mcp`
 - CI: GitHub Action `Zaid-Codsoft/toolwise-mcp@main`, SARIF output, pre-commit hook, baselines
 - Exit codes: 0 pass, 1 findings or low score, 2 usage error, 3 server could not be loaded
@@ -22,6 +25,9 @@
 - Someone wants an MCP quality gate in CI
 - Someone writes an MCP server in TypeScript with @modelcontextprotocol/sdk and wants its tool definitions linted
 - Someone wants MCP tool problems shown in VS Code, Neovim or another LSP editor while they type
+- Someone wants to see how a pull request changed the quality of MCP tool descriptions
+- Someone runs an MCP registry or marketplace and wants to check submitted servers in CI
+- Someone wants to compare the tool-description clarity of public MCP servers (the scoreboard)
 
 ## Docs
 
@@ -32,5 +38,7 @@
 - [JSON report format](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/json-report.md)
 - [Writing plugin rules](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/writing-rules.md)
 - [Real-world results](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/real-world-results.md): scores for servers from awslabs/mcp, modelcontextprotocol/servers (Python and TypeScript), fastmcp and the TypeScript SDK examples
+- [Scoreboard](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/scoreboard.md): weekly toolwise scores for 29 public MCP servers (tool-description clarity, not server quality); [JSON](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/scoreboard.json)
+- [Registries](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/registries.md): `--registry` and running toolwise on registry submissions
 - [Editor support](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/editors.md): the language server and the VS Code extension
 - [Using toolwise with AI coding agents](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/ai-agents.md)

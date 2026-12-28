@@ -29,6 +29,8 @@ toolwise check server.py --fix  # fix the safe ones
 - keep tool definitions within a token budget
 - gate pull requests on MCP quality in CI with a GitHub Action, SARIF or pre-commit
 - see the problems in your editor as you type (VS Code, or any editor with LSP)
+- see what a pull request changed: score 82 -> 87, new and fixed findings
+- add your own rules as a plugin package
 
 ## Install
 
@@ -64,6 +66,9 @@ toolwise badge server.py -o badge.svg
 toolwise rules                           # list all rules
 toolwise explain TW201
 toolwise init server.py:mcp              # write [tool.toolwise] and a pre-commit hook
+toolwise check server.py --base origin/main   # what changed since a git ref
+toolwise diff old.json new.json          # compare two saved JSON reports
+toolwise check --registry io.github.owner/server   # a server from the MCP Registry
 ```
 
 By default toolwise reads your code with Python's `ast` module. It **never imports or runs your server**, so it is safe to run on any code, in CI, without the server's dependencies. When tools are registered in other modules of your project (a `register_tools(mcp)` function, `mcp.tool(fn)` with an imported function, `Tool.from_function(...)`, `mcp.mount(sub_server)`), toolwise follows those imports too, reading only files inside the project.
@@ -122,6 +127,32 @@ read turns the description rules off for that tool. Disable a rule for one tool 
 
 `--fix` edits Python only. Findings in TypeScript files say `fix: none`, and `--fix` says so and
 changes nothing.
+
+## Comparing
+
+```bash
+toolwise check server.py:mcp --base origin/main --fail-on-regression
+```
+
+```text
+Score 82 -> 87 (+5)
+
+Changed scores:
+  tool search_orders: 65 -> 90 (+25)
+
+New findings: 0
+
+Fixed findings: 1
+  server.py:27  TW201 error    Parameter 'status' of tool 'search_orders' has no description. ...
+```
+
+`--base` reads the target's project at a git ref from git's object store into a temporary folder
+and loads it statically, so nothing from the base is checked out, imported or run. It prints the
+score change, the change per tool, resource and prompt, and the new and fixed findings (also as
+`--format json` or `--format github`). `--fail-on-regression` exits 1 when the score drops or a
+new error appears; findings that were already there do not fail the run. `toolwise diff` does
+the same for two saved JSON reports. The GitHub Action takes a `base` input and puts the score
+change in the job summary. See [docs/ci.md](docs/ci.md#score-change-on-pull-requests).
 
 ## Fixing
 
@@ -237,11 +268,28 @@ print(result.score.total, [f.rule_id for f in result.findings])
 
 ## Your own rules
 
-Plugins register rules through the `toolwise.rules` entry point group. See [docs/writing-rules.md](docs/writing-rules.md).
+A rule pack is a Python package that registers rules through the `toolwise.rules` entry point
+group. Once installed, its rules run with the built-in ones, show in `toolwise rules` and every
+report, and work with `--select`, `--ignore` and disable comments. A rule that crashes is
+reported under `internal_errors` and the other rules still run.
+[examples/toolwise-plugin-example](examples/toolwise-plugin-example) is a complete one with two
+rules and tests. See [docs/writing-rules.md](docs/writing-rules.md).
 
 ## Tested on real servers
 
 toolwise has been run on servers from awslabs/mcp, modelcontextprotocol/servers (Python and TypeScript), the fastmcp examples and the TypeScript SDK examples. Scores, findings and the false positives this fixed are in [docs/real-world-results.md](docs/real-world-results.md).
+
+The [scoreboard](docs/scoreboard.md) scores 29 servers from these repositories every week, from
+their latest commit ([JSON](docs/scoreboard.json)). A score describes how clearly the tools are
+described for an LLM, not how good the server is.
+
+## Registries
+
+`toolwise check --registry io.github.owner/server` looks a server up in the official MCP
+Registry. A remote with an https streamable HTTP URL is checked in live mode (list methods
+only); otherwise toolwise prints how to check the server from its repository or package.
+[docs/registries.md](docs/registries.md) shows how a registry or marketplace can run toolwise
+on submissions in CI.
 
 ## FAQ
 
@@ -268,6 +316,9 @@ Rule TW403 flags invisible Unicode characters and instruction-like text such as 
 
 **Does it need an API key?**
 No. Everything works offline. Only the optional `--llm-rewrite` needs `ANTHROPIC_API_KEY`.
+
+**Is there a list of scores for public MCP servers?**
+Yes, the [scoreboard](docs/scoreboard.md), refreshed weekly. It ranks how clearly tools are described for an LLM, not whether a server works or is safe.
 
 **How is the score calculated?**
 See the Score section above. Each finding costs points by severity, and the score is split into seven dimensions such as purpose, parameters and safety.

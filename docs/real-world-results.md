@@ -186,5 +186,7 @@ entity is missing. stickynotes `remove_note` and `remove_all` have no `destructi
 
 ## Next
 
+- The [scoreboard](scoreboard.md) runs toolwise on 29 servers from these repositories every week, from their
+  latest commit.
 - Run this on more servers. Found a wrong finding on your server?
   [Open an issue](https://github.com/Zaid-Codsoft/toolwise-mcp/issues).
