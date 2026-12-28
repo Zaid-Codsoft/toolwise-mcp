@@ -22,6 +22,10 @@ class Severity(str, Enum):
         return {"error": 0, "warning": 1, "info": 2}[self.value]
 
 
+Language = Literal["python", "typescript"]
+"""Source language of a definition: TypeScript covers JavaScript too. Rules use it to word
+their advice (``.describe("...")`` instead of ``Field(description=...)``)."""
+
 FixKind = Literal["safe", "unsafe", "llm", "none"]
 """``unsafe`` fixes change a type (for example ``str`` to ``Literal[...]``) and only run with
 ``--fix-unsafe``."""
@@ -77,6 +81,7 @@ class ToolDef(BaseModel):
     """Rule ids disabled for this tool with ``# toolwise: disable=...``."""
     location: SourceLocation = Field(default_factory=SourceLocation)
     origin: Literal["static", "live"] = "static"
+    language: Language = "python"
     # "call" for tools registered with mcp.tool(fn) / mcp.add_tool(fn) instead of a decorator
     registered_by: Literal["decorator", "call"] = "decorator"
     # True when annotations= is a name (annotations=READ_ONLY), so --fix cannot edit it in place
@@ -106,6 +111,7 @@ class ResourceDef(BaseModel):
     suppressed: frozenset[str] = frozenset()
     location: SourceLocation = Field(default_factory=SourceLocation)
     origin: Literal["static", "live"] = "static"
+    language: Language = "python"
     function_name: str | None = None
 
     @property
@@ -130,6 +136,7 @@ class PromptDef(BaseModel):
     suppressed: frozenset[str] = frozenset()
     location: SourceLocation = Field(default_factory=SourceLocation)
     origin: Literal["static", "live"] = "static"
+    language: Language = "python"
     function_name: str | None = None
 
 

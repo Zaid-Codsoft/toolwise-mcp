@@ -27,7 +27,12 @@ def resource_missing_description(resource: ResourceDef, ctx: Context) -> Iterato
         kind = "Resource template" if resource.template else "Resource"
         yield ctx.finding(
             f"{kind} '{resource.uri}' ({resource.name}) has no description. Clients and models "
-            "see only its name and URI. Add a docstring or description=.",
+            "see only its name and URI. "
+            + (
+                "Add description to its metadata object."
+                if resource.language == "typescript"
+                else "Add a docstring or description=."
+            ),
             resource=resource,
         )
 
@@ -80,7 +85,13 @@ def prompt_missing_description(prompt: PromptDef, ctx: Context) -> Iterator[Find
     if not (prompt.description or "").strip():
         yield ctx.finding(
             f"Prompt '{prompt.name}' has no description. Clients show prompts to the user by "
-            "name and description; add a docstring or description=.",
+            "name and description; "
+            + (
+                "add description to the registerPrompt config, or pass it after the name in "
+                "server.prompt(name, description, ...)."
+                if prompt.language == "typescript"
+                else "add a docstring or description=."
+            ),
             prompt=prompt,
         )
 
@@ -99,7 +110,12 @@ def prompt_argument_missing_description(prompt: PromptDef, ctx: Context) -> Iter
         if not (arg.description or "").strip():
             yield ctx.finding(
                 f"Argument '{arg.name}' of prompt '{prompt.name}' has no description. Clients "
-                "ask the user for it with only its name as a label.",
+                "ask the user for it with only its name as a label."
+                + (
+                    ' Add .describe("...") to its schema.'
+                    if prompt.language == "typescript"
+                    else ""
+                ),
                 prompt=prompt,
                 location=arg.location,
             )

@@ -108,11 +108,12 @@ It reads `server.registerTool(name, { title, description, inputSchema, outputSch
 handler)`, every overload of the older `server.tool(name, description?, paramsShape?, annotations?,
 handler)`, and `resource` / `registerResource` and `prompt` / `registerPrompt`. Parameters come
 from zod: `.describe("...")` is the description, `.optional()`, `.nullish()` and `.default(x)`
-make a parameter optional, and `z.enum([...])` / `z.literal(x)` give the allowed values. Plain
-JSON Schema objects work too. Strings can be literals, template literals, `+` concatenations,
-`[...].join(" ")` and `const` names from the same file or from another project file. Relative
-imports (`./tools/echo.js`, which is `tools/echo.ts` on disk) are followed inside the project
-(the nearest folder with `package.json`, `tsconfig.json` or `.git`), never into `node_modules`.
+make a parameter optional, and `z.enum([...])`, `z.literal(x)` and `z.nativeEnum(Enum)` give
+the allowed values. Plain JSON Schema objects work too. Strings can be literals, template
+literals, `+` concatenations, `[...].join(" ")` and `const` names from the same file or from
+another project file. Relative imports (`./tools/echo.js`, which is `tools/echo.ts` on disk) are
+followed inside the project (the nearest folder with `package.json`, `tsconfig.json` or `.git`),
+never into `node_modules`: named and default imports, re-exports, and CommonJS `require`.
 
 What toolwise cannot read is never reported as missing: a parameter whose schema it cannot read
 (an ArkType or Valibot schema, a value built at run time) is left out, and a description it cannot

@@ -599,3 +599,194 @@ def test_install_hint_when_tree_sitter_is_missing(
     monkeypatch.setitem(sys.modules, "tree_sitter_typescript", None)
     with pytest.raises(LoadError, match=r"toolwise-mcp\[ts\]"):
         load_typescript(str(tmp_path / "server.ts"), cwd=tmp_path)
+
+
+# -- fixes from the review of the TypeScript loader -----------------------------------------
+
+
+def test_default_exports_and_local_export_aliases(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "schemas/id.ts": 'import { z } from "zod";\n'
+            'export default z.string().describe("The order id");\n',
+            "schemas/arg.ts": 'import { z } from "zod";\n'
+            "export default function arg(what: string) { return z.string().describe(what); }\n",
+            "schemas/named.ts": 'import { z } from "zod";\n'
+            'const local = z.number().describe("How many to return");\n'
+            "export { local as limit, local as default };\n",
+            "schemas/index.ts": 'export { default as idSchema, limit as max } from "./named.js";\n'
+            'export * as all from "./id.js";\n',
+        },
+    )
+    tools = _load(
+        tmp_path,
+        """
+import idSchema from "./schemas/id.js";
+import arg from "./schemas/arg";
+import { limit } from "./schemas/named.js";
+import named from "./schemas/named.js";
+import { idSchema as viaIndex, max, local } from "./schemas";
+server.tool("get_order", "Get one order. Use this when the user names an order; returns it.", {
+  id: idSchema,
+  note: arg("A note for the log"),
+  limit,
+  again: named,
+  viaIndex,
+  max,
+  local,
+}, async () => ({ content: [] }));
+""",
+    )
+    params = {p.name: p.description for p in tools["get_order"].params}
+    assert params == {
+        "id": "The order id",
+        "note": "A note for the log",
+        "limit": "How many to return",
+        "again": "How many to return",
+        "viaIndex": "How many to return",
+        "max": "How many to return",
+    }  # "local" is not exported by that name, so it is left out
+
+
+def test_commonjs_require_and_exports(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "args.js": 'const { z } = require("zod");\n'
+            'const query = z.string().describe("Text to search for");\n'
+            'module.exports = { query, page: z.number().describe("Page number") };\n'
+            'module.exports.size = z.number().describe("Page size");\n'
+            'exports.sort = z.enum(["asc", "desc"]).describe("Sort order");\n',
+            "whole.js": 'const z = require("zod");\n'
+            'module.exports = z.string().describe("Language code");\n',
+            "legacy.ts": 'import { z } from "zod";\n'
+            'export const region = z.string().describe("Region name");\n',
+            "server.js": "const { McpServer } = "
+            'require("@modelcontextprotocol/sdk/server/mcp.js");\n'
+            'const { z } = require("zod");\n'
+            'const { query, page: pageArg } = require("./args");\n'
+            'const args = require("./args.js");\n'
+            'const lang = require("./whole");\n'
+            'const server = new McpServer({ name: "x", version: "1" });\n'
+            'server.tool("search_docs", "Search the docs. Use this when asked; returns hits.", {\n'
+            "  query, page: pageArg, size: args.size, sort: args.sort, lang,\n"
+            "}, async () => ({ content: [] }));\n",
+        },
+    )
+    server = load_typescript(str(tmp_path / "server.js"), cwd=tmp_path)
+    params = {p.name: p for p in server.tools[0].params}
+    assert {n: p.description for n, p in params.items()} == {
+        "query": "Text to search for",
+        "page": "Page number",
+        "size": "Page size",
+        "sort": "Sort order",
+        "lang": "Language code",
+    }
+    assert params["sort"].enum == ["asc", "desc"]
+    # TypeScript's import x = require(...)
+    (tmp_path / "server.ts").write_text(
+        HEADER + 'import legacy = require("./legacy");\n'
+        'server.tool("pick_region", { region: legacy.region }, async () => ({}));\n',
+        encoding="utf-8",
+    )
+    server = load_typescript(str(tmp_path / "server.ts"), cwd=tmp_path)
+    assert server.tools[0].params[0].description == "Region name"
+
+
+def test_native_enum_values(tmp_path: Path) -> None:
+    tools = _load(
+        tmp_path,
+        """
+enum Status { Open = "open", Closed = "closed" }
+enum Level { Low, Mid, High = 10, Top }
+const Sizes = { S: "s", M: "m" } as const;
+enum Computed { A = Math.random() }
+server.tool("list_tickets", "List tickets. Use this when asked; returns a list.", {
+  status: z.nativeEnum(Status).describe("One of open or closed"),
+  level: z.nativeEnum(Level).describe("Priority"),
+  size: z.nativeEnum(Sizes).describe("Shirt size"),
+  other: z.nativeEnum(Computed).describe("Something"),
+}, async () => ({ content: [] }));
+""",
+    )
+    params = {p.name: p for p in tools["list_tickets"].params}
+    assert params["status"].enum == ["open", "closed"]
+    assert params["level"].enum == [0, 1, 10, 11]
+    assert params["size"].enum == ["s", "m"]
+    assert params["other"].enum is None
+    server = load_typescript(str(tmp_path / "server.ts"), cwd=tmp_path)
+    found = check_server(server, Config(select=["TW204"])).findings
+    assert found == []  # the values are in the schema: not "enum in prose"
+
+
+def test_suppressions_count_lines_as_tree_sitter_does(tmp_path: Path) -> None:
+    tools = _load(
+        tmp_path,
+        'const NOTE = "line\u2028separator";\n'
+        "server.tool('delete_a', 'Delete A.', async () => ({})); // toolwise: disable=TW401\n"
+        "server.tool('delete_b', 'Delete B.', async () => ({}));\n",
+    )
+    assert "TW401" in tools["delete_a"].suppressed
+    assert "TW401" not in tools["delete_b"].suppressed
+
+
+def _messages(tmp_path: Path, body: str) -> dict[str, str]:
+    _write(tmp_path, {"server.ts": HEADER + body})
+    server = load_typescript(str(tmp_path / "server.ts"), cwd=tmp_path)
+    return {f.rule_id: f.message for f in check_server(server).findings}
+
+
+def test_typescript_findings_give_typescript_advice(tmp_path: Path) -> None:
+    messages = _messages(
+        tmp_path,
+        """
+server.registerTool("delete_order", {
+  inputSchema: {
+    id: z.string(),
+    mode: z.string().describe("One of 'soft' or 'hard'"),
+    extra: z.any().describe("Anything else"),
+  },
+}, async () => ({ content: [] }));
+server.tool("get_order", "Get an order by id, for the order page.", async () => ({}));
+server.tool("create_order", "Create an order for the cart. Use this when asked.", async () => ({}));
+server.resource("orders", "orders://all", async () => ({ contents: [] }));
+server.registerPrompt("summary", { argsSchema: { topic: z.string() } }, async () => ({}));
+""",
+    )
+    expected = {
+        "TW101": "Add description to the registerTool config",
+        "TW104": "Say it in the description, or declare an outputSchema.",
+        "TW106": "Say what it returns or throws when",
+        "TW201": 'Add .describe("...") to its schema.',
+        "TW203": "Use a concrete zod type",
+        "TW204": "Use z.enum([...]) so the schema enforces them.",
+        "TW401": "Add annotations: { destructiveHint: true }.",
+        "TW402": "add annotations: { readOnlyHint: true }; otherwise set readOnlyHint to false.",
+        "TW501": "Add description to its metadata object.",
+        "TW511": "add description to the registerPrompt config",
+        "TW512": 'Add .describe("...") to its schema.',
+    }
+    for rule_id, text in expected.items():
+        assert text in messages[rule_id], rule_id
+    python_only = ("docstring", "description=", "Returns:", "Literal[", "Field(", "True}")
+    for rule_id, message in messages.items():
+        assert not any(word in message for word in python_only), (rule_id, message)
+
+
+def test_json_schema_findings_give_json_schema_advice(tmp_path: Path) -> None:
+    messages = _messages(
+        tmp_path,
+        """
+server.registerTool("set_mode", {
+  description: "Set the mode. Use this when asked; returns the new mode or an error.",
+  inputSchema: {
+    type: "object",
+    properties: { mode: { description: "One of 'fast' or 'slow'" }, level: { type: "number" } },
+  },
+}, async () => ({ content: [] }));
+""",
+    )
+    assert 'Add "description" to its property in the input schema.' in messages["TW201"]
+    assert 'Give its property a JSON Schema "type"' in messages["TW203"]
+    assert 'Add an "enum" list to its property so the schema enforces them.' in messages["TW204"]

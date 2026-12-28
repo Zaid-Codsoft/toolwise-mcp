@@ -112,6 +112,7 @@ class TsModule:
     uses_sdk: bool = False
     _decls: dict[str, list[Node]] | None = None
     _line_starts: list[int] | None = None
+    _lines: list[str] | None = None
 
     def text(self, node: Node) -> str:
         return self.source[node.start_byte : node.end_byte].decode("utf-8", "replace")
@@ -125,6 +126,7 @@ class TsModule:
                 if node.type == "variable_declarator" or node.type in {
                     "function_declaration",
                     "generator_function_declaration",
+                    "enum_declaration",
                 }:
                     name = node.child_by_field_name("name")
                 if name is not None and name.type == "identifier":
@@ -143,7 +145,12 @@ class TsModule:
         return SourceLocation(file=display, line=row + 1, column=column)
 
     def lines(self) -> list[str]:
-        return self.source.decode("utf-8", "replace").splitlines()
+        """Lines as tree-sitter counts them: split at \\n only, so a U+2028 or form feed inside
+        a string does not shift the line numbers."""
+        if self._lines is None:
+            text = self.source.decode("utf-8", "replace")
+            self._lines = [line.removesuffix("\r") for line in text.split("\n")]
+        return self._lines
 
 
 def _walk(node: Node) -> Iterator[Node]:
@@ -232,7 +239,17 @@ class TsProject:
         mod.uses_sdk = "modelcontextprotocol" in text or "McpServer" in text
         mod.zod_names.add("z")
         for node in mod.root.children:
+            if node.type in {"lexical_declaration", "variable_declaration"}:
+                self._read_requires(mod, node)
+                continue
             if node.type != "import_statement":
+                continue
+            require = next((c for c in node.children if c.type == "import_require_clause"), None)
+            if require is not None:  # import x = require("./x")
+                ident = next((c for c in require.children if c.type == "identifier"), None)
+                spec = _plain_string(mod, require.child_by_field_name("source"))
+                if ident is not None and spec is not None:
+                    mod.imports[mod.text(ident)] = (self.resolve(mod.path, spec), "*")
                 continue
             source = node.child_by_field_name("source")
             spec = _plain_string(mod, source) if source is not None else None
@@ -269,6 +286,40 @@ class TsProject:
                             if is_zod and imported == "z":
                                 mod.zod_names.add(local)
 
+    def _read_requires(self, mod: TsModule, node: Node) -> None:
+        """``const x = require("./x")`` and ``const { a, b: c } = require("./x")`` (CommonJS)."""
+        for decl in node.named_children:
+            if decl.type != "variable_declarator":
+                continue
+            name = decl.child_by_field_name("name")
+            value = decl.child_by_field_name("value")
+            spec = _required_spec(mod, value)
+            if name is None or spec is None:
+                continue
+            target = self.resolve(mod.path, spec)
+            is_zod = spec == "zod" or spec.startswith("zod/")
+            if name.type == "identifier":
+                mod.imports[mod.text(name)] = (target, "*")
+                if is_zod:
+                    mod.zod_names.add(mod.text(name))
+                continue
+            if name.type != "object_pattern":
+                continue
+            for part in name.named_children:
+                if part.type == "shorthand_property_identifier_pattern":
+                    imported = local = mod.text(part)
+                elif part.type == "pair_pattern":
+                    key = part.child_by_field_name("key")
+                    alias = part.child_by_field_name("value")
+                    if key is None or alias is None or alias.type != "identifier":
+                        continue
+                    imported, local = mod.text(key), mod.text(alias)
+                else:
+                    continue
+                mod.imports[local] = (target, imported)
+                if is_zod and imported == "z":
+                    mod.zod_names.add(local)
+
     def imported_files(self, mod: TsModule) -> list[Path]:
         """Files this module imports or re-exports (type-only imports are skipped)."""
         found: list[Path] = []
@@ -278,6 +329,11 @@ class TsProject:
                 if any(c.type == "type" for c in node.children):
                     continue
                 spec_node = node.child_by_field_name("source")
+                require = next(
+                    (c for c in node.children if c.type == "import_require_clause"), None
+                )
+                if require is not None:
+                    spec_node = require.child_by_field_name("source")
             elif node.type == "call_expression":
                 func = node.child_by_field_name("function")
                 args = node.child_by_field_name("arguments")
@@ -339,28 +395,43 @@ class Evaluator:
             return None  # a function parameter: its value is only known at run time
         candidates = mod.declarations().get(name, [])
         best = _closest_declaration(candidates, at)
-        if best is not None:
+        if best is not None and not (
+            best.type == "variable_declarator"
+            and _required_spec(mod, best.child_by_field_name("value")) is not None
+        ):
             if best.type == "variable_declarator":
                 value = best.child_by_field_name("value")
                 return (value, Scope(mod)) if value is not None else None
             return best, Scope(mod)
         imported = mod.imports.get(name)
-        if imported is None or imported[0] is None or imported[1] in {"*", "default"}:
+        if imported is None or imported[0] is None:
             return None
         other = self.project.module(imported[0])
         if other is None:
             return None
+        if imported[1] == "*":  # const x = require("./x") with module.exports = <value>
+            return self._cjs_exports(other).get(_CJS_WHOLE)
         return self.exported(other, imported[1], depth + 1)
 
     def exported(self, mod: TsModule, name: str, depth: int) -> tuple[Node, Scope] | None:
         if depth > MAX_DEPTH:
             return None
+        if name == "default":
+            found = self._default_export(mod, depth)
+            if found is not None:
+                return found
         for decl in mod.declarations().get(name, []):
             if _top_level(decl):
                 if decl.type == "variable_declarator":
                     value = decl.child_by_field_name("value")
                     return (value, Scope(mod)) if value is not None else None
                 return decl, Scope(mod)
+        local = self._local_export_alias(mod, name)  # const a = ...; export { a as b }
+        if local is not None and local != name:
+            return self.lookup(local, Scope(mod), mod.root, depth + 1)
+        cjs = self._cjs_exports(mod).get(name)  # module.exports = { a } / exports.a = ...
+        if cjs is not None:
+            return cjs
         imported = mod.imports.get(name)  # import { X } from "./a"; export { X }
         if imported is not None and imported[0] is not None and imported[1] not in {"*"}:
             other = self.project.module(imported[0])
@@ -373,22 +444,80 @@ class Evaluator:
             spec = _plain_string(mod, source) if source is not None else None
             if spec is None:
                 continue
-            names = [
-                mod.text(s.child_by_field_name("name") or s)
-                for c in node.children
-                if c.type == "export_clause"
-                for s in c.children
-                if s.type == "export_specifier"
-            ]
+            # exported name -> name in the other file: export { a as b } from "./a"
+            names: dict[str, str] = {}
+            for clause in node.children:
+                if clause.type != "export_clause":
+                    continue
+                for spec_node in clause.children:
+                    if spec_node.type != "export_specifier":
+                        continue
+                    original = spec_node.child_by_field_name("name") or spec_node
+                    alias = spec_node.child_by_field_name("alias")
+                    names[mod.text(alias or original)] = mod.text(original)
+            if any(c.type == "namespace_export" for c in node.children):
+                continue  # export * as ns from "./a" exports ns only
             if names and name not in names:
                 continue
             path = self.project.resolve(mod.path, spec)
             other = self.project.module(path) if path is not None else None
             if other is not None:
-                found = self.exported(other, name, depth + 1)
+                found = self.exported(other, names.get(name, name), depth + 1)
                 if found is not None:
                     return found
         return None
+
+    def _default_export(self, mod: TsModule, depth: int) -> tuple[Node, Scope] | None:
+        """``export default <value>`` or ``export default function ...``."""
+        for node in mod.root.children:
+            if node.type != "export_statement" or not any(
+                c.type == "default" for c in node.children
+            ):
+                continue
+            value = node.child_by_field_name("value") or node.child_by_field_name("declaration")
+            if value is not None:
+                return value, Scope(mod)
+        return None
+
+    def _local_export_alias(self, mod: TsModule, name: str) -> str | None:
+        """The local name behind ``export { local as name }`` (no ``from``)."""
+        for node in mod.root.children:
+            if node.type != "export_statement" or node.child_by_field_name("source") is not None:
+                continue
+            for clause in node.children:
+                if clause.type != "export_clause":
+                    continue
+                for spec in clause.children:
+                    if spec.type != "export_specifier":
+                        continue
+                    local = spec.child_by_field_name("name")
+                    alias = spec.child_by_field_name("alias")
+                    if local is not None and mod.text(alias or local) == name:
+                        return mod.text(local)
+        return None
+
+    def _cjs_exports(self, mod: TsModule) -> dict[str, tuple[Node, Scope]]:
+        """CommonJS exports: ``module.exports = { a, b }``, ``module.exports.a = ...`` and
+        ``exports.a = ...`` at the top level. ``module.exports = <value>`` is kept as a whole."""
+        found: dict[str, tuple[Node, Scope]] = {}
+        for node in mod.root.children:
+            expr = node.named_children[0] if node.type == "expression_statement" else None
+            if expr is None or expr.type != "assignment_expression":
+                continue
+            left = expr.child_by_field_name("left")
+            right = expr.child_by_field_name("right")
+            if left is None or right is None:
+                continue
+            target = mod.text(left).replace(" ", "")
+            if target == "module.exports":
+                found[_CJS_WHOLE] = (right, Scope(mod))
+                if self.deref(right, Scope(mod))[0].type == "object":
+                    found.update(self.object_entries(right, Scope(mod)))
+            elif target.startswith(("module.exports.", "exports.")):
+                key = target.rsplit(".", 1)[1]
+                if key.isidentifier():
+                    found[key] = (right, Scope(mod))
+        return found
 
     def deref(self, node: Node, scope: Scope, depth: int = 0) -> tuple[Node, Scope]:
         """Follow names and strip ``as`` / parentheses until something concrete is left."""
@@ -697,6 +826,8 @@ class Evaluator:
                 isinstance(value, dict) and value and all(v is not MISSING for v in value.values())
             ):
                 info.enum = list(value.values())  # z.enum({ A: "a" }) in zod 4
+        elif method == "nativeEnum" and args:
+            info.enum = self.enum_values(args[0], scope, depth + 1)
         elif method in {"object", "strictObject", "looseObject"}:
             info.kind = "object"
             info.shape = self.object_entries(args[0], scope, depth + 1) if args else {}
@@ -723,6 +854,32 @@ class Evaluator:
         if method in {"string", "email", "url", "uuid"} and args:
             self._read_params_description(info, args[0], scope, depth)
         return info
+
+    def enum_values(self, node: Node, scope: Scope, depth: int) -> list[Any] | None:
+        """Values of a TypeScript ``enum`` or a const object, as ``z.nativeEnum`` takes them;
+        None when any value cannot be read."""
+        target, target_scope = self.deref(node, scope, depth + 1)
+        values: list[Any] = []
+        if target.type == "object":
+            value = self.literal(target, target_scope, depth + 1)
+            values = list(value.values()) if isinstance(value, dict) else []
+        elif target.type == "enum_declaration":
+            body = target.child_by_field_name("body")
+            following: Any = 0  # members without a value count up from the last number
+            for member in body.named_children if body is not None else []:
+                if member.type == "enum_assignment":
+                    value = self.literal(member.child_by_field_name("value"), target_scope, depth)
+                elif member.type == "property_identifier":
+                    value = following
+                else:
+                    continue
+                if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                    return None  # MISSING too: a computed member
+                following = value + 1 if not isinstance(value, str) else MISSING
+                values.append(value)
+        if not values or any(v is MISSING or isinstance(v, (dict, list)) for v in values):
+            return None
+        return values
 
     def _read_params_description(self, info: ZodInfo, node: Node, scope: Scope, depth: int) -> None:
         """``z.string({ description: "..." })`` (zod 3 params)."""
@@ -810,6 +967,7 @@ class Evaluator:
 
 
 _PARTIAL = "\0partial"
+_CJS_WHOLE = "\0module.exports"
 
 
 class _Missing:
@@ -917,6 +1075,17 @@ def _string_literal(mod: TsModule, node: Node) -> str:
         elif child.type == "escape_sequence":
             parts.append(_unescape(mod.text(child)))
     return "".join(parts)
+
+
+def _required_spec(mod: TsModule, node: Node | None) -> str | None:
+    """``"./x"`` of ``require("./x")``, else None."""
+    if node is None or node.type != "call_expression":
+        return None
+    func = node.child_by_field_name("function")
+    args = node.child_by_field_name("arguments")
+    if func is None or args is None or mod.text(func) != "require" or not args.named_children:
+        return None
+    return _plain_string(mod, args.named_children[0])
 
 
 def _plain_string(mod: TsModule, node: Node | None) -> str | None:
@@ -1158,6 +1327,7 @@ class _Reader:
             suppressed=suppressed,
             location=self.loc(mod, args[0]),
             origin="static",
+            language="typescript",
             registered_by="call",
             output_schema=output_schema,
         )
@@ -1212,6 +1382,7 @@ class _Reader:
             suppressed=suppressed,
             location=self.loc(mod, args[0]),
             origin="static",
+            language="typescript",
         )
 
     def prompt(self, reg: Registration) -> PromptDef | None:
@@ -1251,6 +1422,7 @@ class _Reader:
             suppressed=suppressed,
             location=self.loc(mod, args[0]),
             origin="static",
+            language="typescript",
         )
 
 

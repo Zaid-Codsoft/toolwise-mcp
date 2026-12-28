@@ -5,8 +5,14 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
-from toolwise.model import Finding, Severity, ToolDef
+from toolwise.model import Finding, ParamDef, Severity, ToolDef
 from toolwise.rules import Context, tool_rule
+
+
+def _zod(param: ParamDef) -> bool:
+    """True for a TypeScript parameter declared with zod (``z.string()``), False for one from a
+    JSON Schema object."""
+    return (param.annotation or "").startswith("z.")
 
 
 @tool_rule(
@@ -32,9 +38,16 @@ def missing_param_description(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
                 fix="safe",
             )
         else:
+            advice = ""
+            if tool.language == "typescript":
+                advice = (
+                    ' Add .describe("...") to its schema.'
+                    if _zod(param)
+                    else ' Add "description" to its property in the input schema.'
+                )
             yield ctx.finding(
                 f"Parameter '{param.name}' of tool '{tool.name}' has no description. "
-                "An LLM cannot tell what values are valid.",
+                f"An LLM cannot tell what values are valid.{advice}",
                 tool=tool,
                 location=param.location,
                 fix="llm",
@@ -93,9 +106,16 @@ def required_mismatch(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
 def untyped_param(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
     for param in tool.params:
         if not param.has_type:
+            advice = "Give it a concrete type so the model knows what to send."
+            if tool.language == "typescript" and _zod(param):
+                advice = (
+                    "Use a concrete zod type (z.string(), z.number(), z.object({...})) instead "
+                    "of z.any() or z.unknown() so the model knows what to send."
+                )
+            elif tool.language == "typescript":
+                advice = 'Give its property a JSON Schema "type" so the model knows what to send.'
             yield ctx.finding(
-                f"Parameter '{param.name}' of tool '{tool.name}' has no usable type. Give it a "
-                "concrete type so the model knows what to send.",
+                f"Parameter '{param.name}' of tool '{tool.name}' has no usable type. {advice}",
                 tool=tool,
                 location=param.location,
             )
@@ -185,9 +205,12 @@ def enum_in_prose(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
             and STR_ANNOTATION_RE.match(param.annotation) is not None
             and enum_values_from_prose(text) is not None
         )
+        advice = "Use Literal[...] (or an enum)"
+        if tool.language == "typescript":
+            advice = "Use z.enum([...])" if _zod(param) else 'Add an "enum" list to its property'
         yield ctx.finding(
             f"Parameter '{param.name}' of tool '{tool.name}' lists its allowed values in prose. "
-            "Use Literal[...] (or an enum) so the schema enforces them.",
+            f"{advice} so the schema enforces them.",
             tool=tool,
             location=param.location,
             fix="unsafe" if fixable else "none",

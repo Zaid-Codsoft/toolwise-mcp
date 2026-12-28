@@ -51,10 +51,14 @@ def missing_destructive_hint(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
         return
     verbs = sorted(set(name_tokens(tool.name)) & DESTRUCTIVE_VERBS)
     if verbs:
+        add = (
+            "annotations: { destructiveHint: true }"
+            if tool.language == "typescript"
+            else "annotations={'destructiveHint': True}"
+        )
         yield ctx.finding(
             f"Tool '{tool.name}' looks destructive ('{verbs[0]}') but has no destructiveHint. "
-            "Clients use it to ask the user before running the tool. "
-            "Add annotations={'destructiveHint': True}.",
+            f"Clients use it to ask the user before running the tool. Add {add}.",
             tool=tool,
             fix="safe",
         )
@@ -103,10 +107,15 @@ def missing_readonly_hint(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
     tokens = name_tokens(tool.name)
     writes = set(tokens) & (DESTRUCTIVE_VERBS | WRITE_WORDS)
     if tokens and tokens[0] in READ_VERBS and not writes:
+        add, false = (
+            ("annotations: { readOnlyHint: true }", "false")
+            if tool.language == "typescript"
+            else ("annotations={'readOnlyHint': True}", "False")
+        )
         yield ctx.finding(
             f"Tool '{tool.name}' looks read-only but has no readOnlyHint. Clients can run "
-            "read-only tools without asking. If it really changes nothing, add "
-            "annotations={'readOnlyHint': True}; otherwise set readOnlyHint to False.",
+            f"read-only tools without asking. If it really changes nothing, add {add}; "
+            f"otherwise set readOnlyHint to {false}.",
             tool=tool,
             fix="none",
         )

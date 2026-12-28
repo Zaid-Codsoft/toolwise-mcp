@@ -23,9 +23,15 @@ DEFAULT_MAX_LENGTH = 1024
 )
 def missing_description(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
     if not (tool.description or "").strip():
+        advice = (
+            "Add description to the registerTool config, or pass it after the name in "
+            "server.tool(name, description, ...)."
+            if tool.language == "typescript"
+            else "Add a docstring or description=."
+        )
         yield ctx.finding(
             f"Tool '{tool.name}' has no description. An LLM has only its name to decide "
-            "when to call it. Add a docstring or description=.",
+            f"when to call it. {advice}",
             tool=tool,
             fix="llm",
         )
@@ -108,9 +114,13 @@ def missing_return_description(tool: ToolDef, ctx: Context) -> Iterator[Finding]
         return
     if _RETURN_RE.search(tool.description or ""):
         return
+    advice = (
+        "Say it in the description, or declare an outputSchema."
+        if tool.language == "typescript"
+        else "Add a 'Returns:' section, say it in the description, or declare an output schema."
+    )
     yield ctx.finding(
-        f"Tool '{tool.name}' does not describe what it returns. Add a 'Returns:' section, "
-        "say it in the description, or declare an output schema.",
+        f"Tool '{tool.name}' does not describe what it returns. {advice}",
         tool=tool,
         fix="llm",
     )
@@ -260,9 +270,10 @@ def missing_error_behavior(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
         return
     if _ERROR_RE.search(f"{text} {tool.returns_description or ''}") or _PURE_RE.search(text):
         return
+    fails = "throws" if tool.language == "typescript" else "raises"
     yield ctx.finding(
         f"Tool '{tool.name}' changes something ('{verbs[0]}') but its description never says "
-        "what happens on failure. Say what it returns or raises when, for example, the target "
+        f"what happens on failure. Say what it returns or {fails} when, for example, the target "
         "does not exist or the change is not allowed.",
         tool=tool,
     )
