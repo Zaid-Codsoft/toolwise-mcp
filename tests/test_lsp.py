@@ -363,3 +363,88 @@ def test_end_to_end_over_stdio(tmp_path: Path) -> None:
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+# -- fixes from the review of the language server -------------------------------------------
+
+
+def test_ranges_count_utf16_units_and_python_byte_columns(tmp_path: Path) -> None:
+    # Python columns are UTF-8 byte offsets; the editor counts UTF-16 units by default
+    py = SERVER.replace(
+        "def delete_order(order_id: str)", "def delete_order(é: str, order_id: str)"
+    )
+    path = tmp_path / "server.py"
+    path.write_text(py, encoding="utf-8")
+    analysis = lsp.analyze(path, py, root=tmp_path)
+    assert analysis is not None
+    line = py.splitlines().index("def delete_order(é: str, order_id: str) -> str:")
+    diags = [d for d in lsp.diagnostics(analysis)[path.resolve()] if d.code == "TW201"]
+    starts = sorted(d.range.start.character for d in diags if d.range.start.line == line)
+    assert starts == [17, 25]  # 'é' and 'order_id', in characters
+    # TypeScript columns count characters; an emoji is two UTF-16 units
+    pytest.importorskip("tree_sitter_typescript")
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    ts = TS_SERVER.replace(
+        'server.registerTool("remove_item"', '/* 😀 */ server.registerTool("remove_item"'
+    )
+    ts_path = tmp_path / "server.ts"
+    analysis = lsp.analyze(ts_path, ts, root=tmp_path)
+    assert analysis is not None
+    tw401 = next(d for d in lsp.diagnostics(analysis)[ts_path.resolve()] if d.code == "TW401")
+    name_line = ts.splitlines()[tw401.range.start.line]
+    assert tw401.range.start.character == len(name_line[: name_line.index('"remove')]) + 1
+    assert tw401.range.end.character == len(name_line) + 1
+    analysis.encoding = "utf-32"  # a client that negotiated code points
+    tw401 = next(d for d in lsp.diagnostics(analysis)[ts_path.resolve()] if d.code == "TW401")
+    assert tw401.range.start.character == name_line.index('"remove')
+
+
+def test_ranges_split_lines_like_the_editor() -> None:
+    text = 'x = "a\u2028b"\nsecond line\n'
+    location = lsp.SourceLocation(line=2, column=1)
+    assert lsp._range(text, location).start.line == 1
+    assert lsp._range(text, location).end.character == len("second line")
+    assert lsp.split_lines("a\r\nb\rc\nd") == ["a", "b", "c", "d"]
+
+
+def test_whole_file_edit_ends_after_the_last_character() -> None:
+    edit = lsp._whole_file_edit("file:///x.py", "a = 1\nb = '😀😀'", "new")
+    assert edit.changes is not None
+    end = edit.changes["file:///x.py"][0].range.end
+    assert (end.line, end.character) == (1, len("b = ''") + 4)
+
+
+def test_disable_never_writes_into_a_template_literal(tmp_path: Path) -> None:
+    pytest.importorskip("tree_sitter_typescript")
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    ts = (
+        'import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";\n'
+        'import { z } from "zod";\n'
+        'const server = new McpServer({ name: "x", version: "1" });\n'
+        '  server.tool("remove_item", `Remove an item.\n'
+        "Returns nothing.`, { id: z.string() }, async () => ({ content: [] }));\n"
+    )
+    path = tmp_path / "server.ts"
+    uri = path.as_uri()
+    for rule_id in ("TW401", "TW106"):
+        analysis = lsp.analyze(path, ts, root=tmp_path)
+        assert analysis is not None
+        everything = types.Range(start=types.Position(0, 0), end=types.Position(9, 0))
+        actions = lsp.code_actions(analysis, uri, path, everything, [])
+        action = next(a for a in actions if a.title == f"Disable {rule_id} for tool 'remove_item'")
+        assert action.edit is not None and action.edit.changes is not None
+        ts = _apply(ts, action.edit.changes[uri])
+    assert "  // toolwise: disable=TW401,TW106\n  server.tool(" in ts
+    assert "`Remove an item.\nReturns nothing.`" in ts  # the description is unchanged
+    again = lsp.analyze(path, ts, root=tmp_path)
+    assert again is not None
+    assert not {"TW401", "TW106"} & {f.rule_id for f in again.result.findings}
+    tool = again.result.server.tools[0]
+    assert tool.description == "Remove an item.\nReturns nothing."
+
+
+def test_server_uses_the_negotiated_position_encoding(tmp_path: Path) -> None:
+    handlers = lsp.ToolwiseServer(_FakeLS(tmp_path))
+    assert handlers._encoding() == "utf-16"
+    handlers.ls.workspace.position_encoding = types.PositionEncodingKind.Utf8
+    assert handlers._encoding() == "utf-8"

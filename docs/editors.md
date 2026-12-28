@@ -31,7 +31,11 @@ code: files are read with the same static loaders as `toolwise check`.
   `source.fixAll.toolwise` action, so it can run on save.
 - **Disable for this tool.** "Disable TW302 for tool 'run'" adds `# toolwise: disable=TW302`
   (or `// toolwise: disable=TW302` in TypeScript) to the tool's line, or adds the id to the
-  comment already there.
+  comment already there. In TypeScript, when that line ends inside a multi-line string or
+  template literal, the comment goes on its own line just above it instead.
+- **Positions.** Diagnostic ranges follow the position encoding agreed with the editor (UTF-16
+  unless the client offers UTF-8 or UTF-32), so they stay on the right characters after
+  non-ASCII text.
 
 Settings come from `[tool.toolwise]` in `pyproject.toml` or from `toolwise.toml`, found by
 walking up from the file, as with `toolwise check`. A file that holds no MCP server gets no
@@ -59,6 +63,9 @@ Settings:
 | --- | --- | --- |
 | `toolwise.enable` | `true` | Turn the checks on or off. |
 | `toolwise.path` | `"toolwise"` | The toolwise executable, for example `.venv/bin/toolwise`. |
+
+The extension does not run in Restricted Mode: `toolwise.path` can name any program, so it
+waits until you trust the workspace.
 
 To fix safe problems on save, add this to your settings:
 

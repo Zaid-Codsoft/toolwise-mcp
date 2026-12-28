@@ -53,6 +53,24 @@ _TS_HINT = re.compile(
     r"modelcontextprotocol|McpServer|registerTool|registerPrompt|registerResource"
 )
 _SUPPRESS_RE = re.compile(r"toolwise:[ \t]*disable=[A-Za-z0-9_]+(?:[ \t]*,[ \t]*[A-Za-z0-9_]+)*")
+# LSP lines end at \n, \r\n or \r only (str.splitlines also splits at U+2028, form feed, ...)
+_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
+# nodes a line comment cannot be appended inside of
+_TS_TOKENS = {"string", "template_string", "comment", "regex"}
+
+
+def split_lines(text: str) -> list[str]:
+    """The lines of ``text`` as the editor numbers them."""
+    return _LINE_BREAK_RE.split(text)
+
+
+def units(text: str, encoding: str = "utf-16") -> int:
+    """Length of ``text`` in the position encoding the client and server agreed on."""
+    if encoding == "utf-8":
+        return len(text.encode("utf-8"))
+    if encoding == "utf-32":
+        return len(text)
+    return len(text.encode("utf-16-le")) // 2
 
 
 def typescript_available() -> bool:
@@ -79,6 +97,8 @@ class Analysis:
     cwd: Path
     result: CheckResult
     texts: dict[Path, str] = field(default_factory=dict)
+    encoding: str = "utf-16"
+    """Position encoding of the editor (LSP default UTF-16)."""
 
     def file_of(self, location: SourceLocation) -> Path:
         if location.file is None:
@@ -120,25 +140,35 @@ def analyze(
     return Analysis(path=path, cwd=cwd, result=check_server(server, config), texts=texts)
 
 
-def _range(text: str, location: SourceLocation) -> types.Range:
-    lines = text.splitlines()
+def _range(
+    text: str, location: SourceLocation, python: bool = False, encoding: str = "utf-16"
+) -> types.Range:
+    """The LSP range of a finding: from its column to the end of its line. Python columns are
+    UTF-8 byte offsets (``ast``), TypeScript columns count characters; the editor counts in
+    ``encoding`` units."""
+    lines = split_lines(text)
     line = max((location.line or 1) - 1, 0)
     if line >= len(lines):
         line = max(len(lines) - 1, 0)
     content = lines[line] if lines else ""
-    start = min(max((location.column or 1) - 1, 0), len(content))
-    if location.line is None:
-        start = 0
-    end = len(content) if len(content) > start else start
+    column = max((location.column or 1) - 1, 0) if location.line is not None else 0
+    if python:
+        index = len(content.encode("utf-8")[:column].decode("utf-8", "ignore"))
+    else:
+        index = min(column, len(content))
+    start = units(content[:index], encoding)
+    end = max(units(content, encoding), start)
     return types.Range(
         start=types.Position(line=line, character=start),
         end=types.Position(line=line, character=end),
     )
 
 
-def diagnostic(finding: Finding, text: str) -> types.Diagnostic:
+def diagnostic(
+    finding: Finding, text: str, python: bool = False, encoding: str = "utf-16"
+) -> types.Diagnostic:
     return types.Diagnostic(
-        range=_range(text, finding.location),
+        range=_range(text, finding.location, python, encoding),
         message=finding.message,
         severity=_SEVERITY[finding.severity],
         code=finding.rule_id,
@@ -153,7 +183,9 @@ def diagnostics(analysis: Analysis) -> dict[Path, list[types.Diagnostic]]:
     found: dict[Path, list[types.Diagnostic]] = {analysis.path: []}
     for finding in analysis.result.findings:
         file = analysis.file_of(finding.location)
-        found.setdefault(file, []).append(diagnostic(finding, analysis.text_of(file)))
+        found.setdefault(file, []).append(
+            diagnostic(finding, analysis.text_of(file), file.suffix == ".py", analysis.encoding)
+        )
     return found
 
 
@@ -179,9 +211,9 @@ def _findings_at(
     return out
 
 
-def _whole_file_edit(uri: str, old: str, new: str) -> types.WorkspaceEdit:
-    lines = old.split("\n")
-    end = types.Position(line=len(lines) - 1, character=len(lines[-1]))
+def _whole_file_edit(uri: str, old: str, new: str, encoding: str = "utf-16") -> types.WorkspaceEdit:
+    lines = split_lines(old)
+    end = types.Position(line=len(lines) - 1, character=units(lines[-1], encoding))
     edit = types.TextEdit(range=types.Range(start=types.Position(0, 0), end=end), new_text=new)
     return types.WorkspaceEdit(changes={uri: [edit]})
 
@@ -222,20 +254,53 @@ def _item_location(analysis: Analysis, finding: Finding) -> tuple[SourceLocation
     return None
 
 
-def disable_edit(text: str, line: int, rule_id: str, python: bool) -> types.TextEdit | None:
+def _ts_line_ends_in_token(text: str, line: int, suffix: str) -> bool:
+    """True when the end of ``line`` is inside a string, template literal, regex or block
+    comment that goes on past it, so a ``//`` comment there would become part of it."""
+    from toolwise.loaders.typescript import _parser_for
+
+    source = text.encode("utf-8")
+    root = _parser_for(suffix).parse(source).root_node
+    column = len(split_lines(text)[line].encode("utf-8"))
+    node = root.descendant_for_point_range((line, column), (line, column))
+    while node is not None:
+        if node.type in _TS_TOKENS and node.start_point[0] <= line < node.end_point[0]:
+            return True
+        node = node.parent
+    return False
+
+
+def disable_edit(
+    text: str, line: int, rule_id: str, python: bool, suffix: str = ".ts", encoding: str = "utf-16"
+) -> types.TextEdit | None:
     """Add ``rule_id`` to the suppression comment on ``line`` (0-based), or a new comment."""
-    lines = text.splitlines()
+    lines = split_lines(text)
     if line >= len(lines):
         return None
     content = lines[line]
-    match = _SUPPRESS_RE.search(content)
-    if match is not None:
+    above = lines[line - 1] if line > 0 else ""
+    targets = [(line, content)]
+    if not python and above.strip().startswith("//"):
+        targets.append((line - 1, above))  # a comment line written by this action before
+    for number, candidate in targets:
+        match = _SUPPRESS_RE.search(candidate)
+        if match is None:
+            continue
         if re.search(rf"\b{re.escape(rule_id)}\b", match.group(0)):
             return None
-        at = types.Position(line=line, character=match.end())
+        at = types.Position(line=number, character=units(candidate[: match.end()], encoding))
         return types.TextEdit(range=types.Range(start=at, end=at), new_text=f",{rule_id}")
+    if not python and _ts_line_ends_in_token(text, line, suffix):
+        # the line ends inside a multi-line string: put the comment on its own line above it,
+        # which still sits inside the statement the suppression is read from
+        indent = content[: len(content) - len(content.lstrip())]
+        at = types.Position(line=line, character=0)
+        return types.TextEdit(
+            range=types.Range(start=at, end=at),
+            new_text=f"{indent}// toolwise: disable={rule_id}\n",
+        )
     marker = "#" if python else "//"
-    at = types.Position(line=line, character=len(content))
+    at = types.Position(line=line, character=units(content, encoding))
     return types.TextEdit(
         range=types.Range(start=at, end=at), new_text=f"  {marker} toolwise: disable={rule_id}"
     )
@@ -262,7 +327,7 @@ def code_actions(
                         title=f"Fix {finding.rule_id} ({finding.rule_name})",
                         kind=types.CodeActionKind.QuickFix,
                         diagnostics=diags,
-                        edit=_whole_file_edit(uri, text, fixed),
+                        edit=_whole_file_edit(uri, text, fixed, analysis.encoding),
                         is_preferred=True,
                     )
                 )
@@ -276,7 +341,14 @@ def code_actions(
         if key in seen_disable:
             continue
         seen_disable.add(key)
-        edit = disable_edit(text, location.line - 1, finding.rule_id, path.suffix == ".py")
+        edit = disable_edit(
+            text,
+            location.line - 1,
+            finding.rule_id,
+            path.suffix == ".py",
+            path.suffix.lower(),
+            analysis.encoding,
+        )
         if edit is not None:
             actions.append(
                 types.CodeAction(
@@ -297,7 +369,7 @@ def code_actions(
             types.CodeAction(
                 title="Fix all safe toolwise problems",
                 kind=FIX_ALL_KIND,
-                edit=_whole_file_edit(uri, text, fixed_all),
+                edit=_whole_file_edit(uri, text, fixed_all, analysis.encoding),
             )
         )
     return actions
@@ -318,6 +390,18 @@ class ToolwiseServer:
         self._published: dict[str, set[str]] = {}
 
     # -- helpers --
+
+    def _encoding(self) -> str:
+        """The position encoding agreed with the client: UTF-16 unless it chose another."""
+        value = getattr(self.ls.workspace, "position_encoding", None)
+        value = getattr(value, "value", value)
+        return value if value in {"utf-8", "utf-16", "utf-32"} else "utf-16"
+
+    def _analyze(self, path: Path, text: str) -> Analysis | None:
+        analysis = analyze(path, text, self._open_texts(), self._root())
+        if analysis is not None:
+            analysis.encoding = self._encoding()
+        return analysis
 
     def _root(self) -> Path | None:
         root = getattr(self.ls.workspace, "root_path", None)
@@ -356,7 +440,7 @@ class ToolwiseServer:
         if document is None:
             return
         path, text = document
-        analysis = analyze(path, text, self._open_texts(), self._root())
+        analysis = self._analyze(path, text)
         published: set[str] = set()
         if analysis is not None:
             for file, items in diagnostics(analysis).items():
@@ -416,7 +500,7 @@ class ToolwiseServer:
         if document is None:
             return []
         path, text = document
-        analysis = analyze(path, text, self._open_texts(), self._root())
+        analysis = self._analyze(path, text)
         if analysis is None:
             return []
         actions = code_actions(analysis, uri, path, params.range, params.context.diagnostics)

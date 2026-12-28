@@ -27,6 +27,13 @@
     "onLanguage:javascript",
     "onLanguage:javascriptreact"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "toolwise.path can name any program, so the language server only starts in trusted workspaces."
+    },
+    "virtualWorkspaces": false
+  },
   "main": "./out/extension.js",
   "contributes": {
     "configuration": {

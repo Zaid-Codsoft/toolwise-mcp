@@ -32,6 +32,38 @@ TypeScript servers and editors:
   schemas passed through a helper as `Schema.shape` were not read.
 - TW204 no longer reads "one of these" / "one of them" (with no list after it) as a list of
   allowed values. Found on the memory server; applies to Python servers too.
+- Rule messages on TypeScript and JavaScript findings give TypeScript advice:
+  `.describe("...")`, `z.enum([...])`, `annotations: { destructiveHint: true }`, the
+  `description` of the `registerTool` / `registerPrompt` config or resource metadata, an
+  `outputSchema`, "throws" instead of "raises", and `"description"` / `"type"` / `"enum"` for
+  JSON Schema parameters. Tools, resources and prompts carry a `language` field for this.
+  Python messages are unchanged.
+
+Found in review of the TypeScript loader and the language server, all fixed with tests:
+
+- Default exports were never followed: `import idSchema from "./id.js"` with
+  `export default z.string().describe(...)` (or `export default function`) dropped the
+  parameter. `export { local as name }` and `export { a as b } from "./a"` are now followed by
+  their exported name, and `export * as ns from` no longer re-exports every name.
+- CommonJS servers lost every imported schema: `const { a } = require("./args")`,
+  `const args = require("./args")` with `args.a`, `import x = require("./x")`,
+  `module.exports = { ... }`, `module.exports.a = ...` and `exports.a = ...` are now read.
+- `z.nativeEnum(Status)` gave no allowed values, so a description that lists them was reported
+  as an enum in prose (TW204). Values of TypeScript `enum`s (string and numeric, also counted
+  up) and of const objects are now read.
+- `// toolwise: disable=...` lookups split the file at U+2028 and form feeds while tree-sitter
+  does not, so a comment could be read for the wrong tool after such a character in a string.
+- Language server: diagnostic columns were Python byte offsets or characters, not the UTF-16
+  units editors count in, so ranges were off after non-ASCII text on the line. They now follow
+  the negotiated position encoding. Lines were split at U+2028 and form feeds as well, which
+  moved diagnostics to the wrong line, and the "fix" edits ended short on a last line with an
+  emoji.
+- Language server: "Disable ID for tool" appended `// toolwise: disable=ID` at the end of the
+  tool's line even when that line ends inside a multi-line template literal, which changed the
+  description. The comment now goes on its own line above in that case, and a second rule is
+  added to that comment.
+- The VS Code extension now declares that it does not run in untrusted workspaces (it never
+  did, but said nothing), since a workspace could set `toolwise.path` to any program.
 
 New rules (22 in all):
 
