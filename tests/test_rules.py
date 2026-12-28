@@ -139,3 +139,23 @@ def test_every_rule_has_metadata() -> None:
     ]
     scopes = {"tool", "server", "resource", "prompt"}
     assert all(r.summary and r.name and r.scope in scopes for r in rules)
+
+
+def test_tw204_one_of_these_points_back_at_the_values() -> None:
+    from toolwise.config import Config
+    from toolwise.engine import check_server
+    from toolwise.model import ParamDef, ServerModel, ToolDef
+
+    def tw204(text: str) -> bool:
+        tool = ToolDef(
+            name="read_graph",
+            description="Read the graph. Returns entities.",
+            params=[ParamDef(name="types", description=text)],
+        )
+        result = check_server(ServerModel(source="x", tools=[tool]), Config())
+        return any(f.rule_id == "TW204" for f in result.findings)
+
+    assert not tw204("Return only entities whose type is one of these (exact match).")
+    assert not tw204("Only relations that touch one of them.")
+    assert tw204("Must be one of these values: open, closed")
+    assert tw204("One of open, shipped or cancelled")

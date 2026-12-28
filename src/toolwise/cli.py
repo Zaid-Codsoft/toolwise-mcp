@@ -23,6 +23,8 @@ from toolwise.loaders.live import (
     load_live,
     parse_headers,
 )
+from toolwise.loaders.static import split_target
+from toolwise.loaders.typescript import is_typescript_target
 from toolwise.model import ServerModel, Severity
 from toolwise.report import render_badge, render_github, render_json, render_sarif, render_text
 from toolwise.rules import all_rules
@@ -346,11 +348,15 @@ def _load(
         if not resolved:
             typer.echo("No target given. Pass one, or set `target` in [tool.toolwise].", err=True)
             raise typer.Exit(EXIT_USAGE)
+        typescript = is_typescript_target(split_target(resolved)[0])
         if import_app:
+            if typescript:
+                typer.echo("--import works for Python servers only.", err=True)
+                raise typer.Exit(EXIT_USAGE)
             from toolwise.loaders.imported import load_imported
 
             return load_imported(resolved), True
-        return load_static(resolved), True
+        return load_static(resolved), not typescript
     except HeaderError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(EXIT_USAGE) from exc
@@ -363,6 +369,12 @@ def _run_fixes(
     result: CheckResult, editable: bool, *, write: bool, show_diff: bool, unsafe: bool = False
 ) -> None:
     safe = [f for f in result.findings if f.fix == "safe" or (unsafe and f.fix == "unsafe")]
+    if not editable and is_typescript_target(result.server.source):
+        typer.echo(
+            "--fix edits Python source only; TypeScript and JavaScript files are not changed.",
+            err=True,
+        )
+        return
     if not editable:
         typer.echo("Live mode cannot edit code. Suggested safe fixes:", err=True)
         for f in safe:

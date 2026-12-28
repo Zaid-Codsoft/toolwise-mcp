@@ -41,8 +41,10 @@ def missing_param_description(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
             )
 
 
+# "one of these (exact match)" points back at the parameter's own values, not at a fixed list
+_ONE_OF = r"(?:must be )?one of(?!\s+(?:these|them|those)\b(?!\s*(?:values|options)?\s*:))"
 _ENUM_PROSE_RE = re.compile(
-    r"\b(one of|must be one of|possible values|allowed values|valid values|either .+ or)\b"
+    rf"\b({_ONE_OF}|possible values|allowed values|valid values|either .+ or)\b"
     r"|(?:['\"`][\w-]+['\"`]\s*(?:,|or)\s*){2,}",
     re.IGNORECASE,
 )

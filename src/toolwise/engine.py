@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass, field
 
 from toolwise.config import Config
+from toolwise.loaders.typescript import TS_SUFFIXES
 from toolwise.model import Finding, PromptDef, ResourceDef, ServerModel, Severity, ToolDef
 from toolwise.rules import Context, Rule, all_rules
 from toolwise.score import Score, score_server
@@ -55,8 +56,17 @@ def check_server(server: ServerModel, config: Config | None = None) -> CheckResu
             f.message,
         )
     )
+    findings = [_without_source_fix(f) for f in findings]
     dims = {r.id: r.dimension for r in all_rules()}
     return CheckResult(server, findings, score_server(server, findings, dims), errors)
+
+
+def _without_source_fix(finding: Finding) -> Finding:
+    """``--fix`` edits Python only, so findings in TypeScript or JavaScript files offer none."""
+    file = finding.location.file
+    if finding.fix in {"safe", "unsafe"} and file is not None and file.suffix in TS_SUFFIXES:
+        return finding.model_copy(update={"fix": "none"})
+    return finding
 
 
 def _run(rule: Rule, server: ServerModel, ctx: Context) -> list[Finding]:

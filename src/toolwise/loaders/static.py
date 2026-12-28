@@ -14,7 +14,7 @@ import inspect
 import re
 import sys
 import textwrap
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -77,13 +77,28 @@ def resolve_target(target: str, cwd: Path | None = None) -> tuple[Path, str | No
     )
 
 
-def load_static(target: str, cwd: Path | None = None) -> ServerModel:
+def load_static(
+    target: str, cwd: Path | None = None, sources: Mapping[Path, str] | None = None
+) -> ServerModel:
     """Load every tool registered in the target file, following imports inside the project,
-    without running any of it."""
+    without running any of it. TypeScript and JavaScript files go to the TypeScript loader.
+    ``sources`` holds unsaved editor text that replaces what is on disk."""
     cwd = cwd or Path.cwd()
+    from toolwise.loaders.typescript import is_typescript_target, load_typescript
+
+    if is_typescript_target(target):
+        return load_typescript(target, cwd, sources)
+    spec, attr = split_target(target)
+    if attr is not None and is_typescript_target(spec):
+        raise LoadError(
+            f"TypeScript and JavaScript targets are a file path only: use '{spec}' "
+            "(every server in the file and its imports is read)"
+        )
     path, attr = resolve_target(target, cwd)
+    overrides = {p.resolve(): text for p, text in (sources or {}).items()}
     try:
-        source = path.read_text(encoding="utf-8")
+        resolved = path.resolve()
+        source = overrides[resolved] if resolved in overrides else path.read_text(encoding="utf-8")
     except OSError as exc:
         raise LoadError(f"Could not read {path}: {exc}") from exc
     try:
@@ -97,7 +112,7 @@ def load_static(target: str, cwd: Path | None = None) -> ServerModel:
             raise LoadError(f"No FastMCP server named '{attr}' is assigned in {path}")
         server_names = {attr}
 
-    project = Project(path, cwd)
+    project = Project(path, cwd, overrides)
     entry = project.module(path) or Module(
         path=path.resolve(), tree=tree, lines=source.splitlines(), imports={}
     )

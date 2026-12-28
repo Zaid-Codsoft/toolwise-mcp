@@ -14,7 +14,7 @@ authors = [{ name = "Zaid Basharat" }]
 keywords = [
   "mcp", "model-context-protocol", "mcp-server", "mcp-linter", "mcp-validator", "fastmcp",
   "linter", "validator", "llm", "ai-agents", "tool-calling", "function-calling",
-  "tool-descriptions", "prompt-injection", "static-analysis",
+  "tool-descriptions", "prompt-injection", "static-analysis", "typescript", "language-server",
 ]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
@@ -41,9 +41,15 @@ dependencies = [
 [project.optional-dependencies]
 live = ["mcp>=1.10"]
 llm = ["anthropic>=0.40"]
+ts = ["tree-sitter>=0.23", "tree-sitter-typescript>=0.23", "tree-sitter-javascript>=0.23"]
+lsp = ["pygls>=2.0"]
 dev = [
   "mcp>=1.10",
   "anthropic>=0.40",
+  "tree-sitter>=0.23",
+  "tree-sitter-typescript>=0.23",
+  "tree-sitter-javascript>=0.23",
+  "pygls>=2.0",
   "pytest>=8",
   "pytest-cov>=5",
   "ruff>=0.6",

@@ -20,6 +20,7 @@ Patterns this covers, beyond ``@mcp.tool`` in the target file:
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -115,8 +116,10 @@ def _project_root(entry: Path, chain: list[Path]) -> Path:
 
 
 class Project:
-    def __init__(self, entry: Path, cwd: Path) -> None:
+    def __init__(self, entry: Path, cwd: Path, sources: Mapping[Path, str] | None = None) -> None:
         self.entry = entry.resolve()
+        # unsaved editor text (language server) that replaces what is on disk
+        self.sources = {p.resolve(): text for p, text in (sources or {}).items()}
         # every folder that holds a package on the way up from the target is a possible
         # import root (a stray __init__.py higher up must not hide the real one)
         chain = []
@@ -144,10 +147,13 @@ class Project:
         if len(self._cache) >= MAX_FILES or not self._allowed(path):
             return None
         try:
-            if path.stat().st_size > MAX_FILE_BYTES:
+            if path in self.sources:
+                source = self.sources[path]
+            elif path.stat().st_size > MAX_FILE_BYTES:
                 self._cache[path] = None
                 return None
-            source = path.read_text(encoding="utf-8")
+            else:
+                source = path.read_text(encoding="utf-8")
             tree = ast.parse(source, filename=str(path))
         except (OSError, SyntaxError, UnicodeDecodeError):
             self._cache[path] = None
