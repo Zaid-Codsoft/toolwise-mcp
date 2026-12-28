@@ -102,7 +102,10 @@ def load_static(target: str, cwd: Path | None = None) -> ServerModel:
         path=path.resolve(), tree=tree, lines=source.splitlines(), imports={}
     )
     found: list[Registration] = []
-    _collect(project, entry, server_names, entry.tree, 0, set(), found)
+    visited: set[tuple[Path, int, frozenset[str], str]] = {
+        (entry.path, -1, frozenset({name}), "mount") for name in server_names
+    }
+    _collect(project, entry, server_names, entry.tree, 0, visited, found)
 
     tools: list[ToolDef] = []
     seen: set[tuple[Path, int, int, str]] = set()
@@ -112,7 +115,7 @@ def load_static(target: str, cwd: Path | None = None) -> ServerModel:
         if key in seen:
             continue
         seen.add(key)
-        with _module_context(reg.module):
+        with _module_context(reg.module, reg.registered_in):
             tool = _read_tool(
                 reg.function,
                 reg.registration,
@@ -135,10 +138,16 @@ def load_static(target: str, cwd: Path | None = None) -> ServerModel:
 
 
 @contextmanager
-def _module_context(module: Module) -> Iterator[None]:
-    """Module-level constants and aliases of the file a tool is defined in."""
-    constants = _CONSTANTS.set(_module_constants(module.tree))
-    expressions = _EXPRESSIONS.set(_module_expressions(module.tree))
+def _module_context(module: Module, registered_in: Module | None = None) -> Iterator[None]:
+    """Module-level constants and aliases of the file a tool is defined in, plus those of the
+    file that registers it (``mcp.tool(fn, description=DESC)`` in another module), which win."""
+    consts = _module_constants(module.tree)
+    exprs = _module_expressions(module.tree)
+    if registered_in is not None and registered_in.path != module.path:
+        consts = {**consts, **_module_constants(registered_in.tree)}
+        exprs = {**exprs, **_module_expressions(registered_in.tree)}
+    constants = _CONSTANTS.set(consts)
+    expressions = _EXPRESSIONS.set(exprs)
     try:
         yield
     finally:
@@ -167,32 +176,37 @@ def _collect(
     local_defs = {
         n.name for n in ast.walk(scope) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
-    handled: set[int] = set()
     for call in ast.walk(scope):
         if not isinstance(call, ast.Call):
             continue
         func = call.func
         if _is_server_attr(func, _REGISTER_CALLS, server_names) and call.args:
             arg = call.args[0]
-            if (isinstance(arg, ast.Name) and arg.id not in local_defs) or (
+            # mcp.add_tool(x_tool) or mcp.add_tool(x_tool.fn, x_tool.name, ...)
+            holder = arg.value if isinstance(arg, ast.Attribute) and arg.attr == "fn" else arg
+            tool_object = (
+                _tool_object(project, module, scope, holder.id)
+                if isinstance(holder, ast.Name)
+                else None
+            )
+            if tool_object is not None:  # x_tool = Tool.from_function(...); mcp.add_tool(x_tool)
+                _add_from_function(project, tool_object[0], tool_object[1], prefix, out)
+            elif (isinstance(arg, ast.Name) and arg.id not in local_defs) or (
                 isinstance(arg, ast.Attribute)  # mod.fn, but not self.method
                 and not (isinstance(arg.value, ast.Name) and arg.value.id == "self")
             ):
                 _add_function(project, module, arg, call, prefix, out)
             elif isinstance(arg, ast.Call) and _is_tool_from_function(arg):
-                handled.add(id(arg))
                 _add_from_function(project, module, arg, prefix, out)
         elif _is_server_attr(func, _MOUNT_CALLS, server_names) and call.args:
             _follow_mount(project, module, call, depth, visited, out, prefix)
         else:
             _follow_server_argument(project, module, call, server_names, depth, visited, out)
 
-    for call in ast.walk(scope):
-        if isinstance(call, ast.Call) and id(call) not in handled and _is_tool_from_function(call):
-            _add_from_function(project, module, call, prefix, out)
-    if scope is module.tree and server_names:
-        _imported_tool_objects(project, module, prefix, out)
+    _tool_object_loops(project, module, scope, server_names, prefix, out)
     _getattr_loops(project, module, scope, server_names, prefix, out)
+    if scope is module.tree:
+        _side_effect_imports(project, module, server_names, depth, visited, out, prefix)
 
 
 def _add_function(
@@ -205,7 +219,7 @@ def _add_function(
 ) -> None:
     found = project.definition(module, ref)
     if found is not None and isinstance(found[1], (ast.FunctionDef, ast.AsyncFunctionDef)):
-        out.append(Registration(found[0], found[1], registration, prefix))
+        out.append(Registration(found[0], found[1], registration, prefix, registered_in=module))
 
 
 def _add_from_function(
@@ -231,18 +245,124 @@ def _add_from_function(
         _add_function(project, module, ref, call, prefix, out)
 
 
-def _imported_tool_objects(
-    project: Project, module: Module, prefix: str, out: list[Registration]
-) -> None:
-    """Names imported into the server module that are ``Tool.from_function(...)`` objects."""
-    for name in list(module.imports):
+def _tool_object(
+    project: Project, module: Module, scope: ast.AST, name: str
+) -> tuple[Module, ast.Call] | None:
+    """The ``Tool.from_function(...)`` call a name is bound to, here or where it is imported
+    from, or None when the name is something else."""
+    for node in ast.walk(scope):  # a local x_tool = Tool.from_function(...)
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+            and isinstance(node.value, ast.Call)
+            and _is_tool_from_function(node.value)
+        ):
+            return module, node.value
+    value = module.top_level(name)
+    if isinstance(value, ast.Call) and _is_tool_from_function(value):
+        return module, value
+    if value is None:
         found = project.import_of(module, name)
-        if found is None or found[1] is None:
+        if found is not None and found[1] is not None:
+            source = found[0].top_level(found[1])
+            if isinstance(source, ast.Call) and _is_tool_from_function(source):
+                return found[0], source
+    return None
+
+
+def _tool_object_loops(
+    project: Project,
+    module: Module,
+    scope: ast.AST,
+    server_names: set[str],
+    prefix: str,
+    out: list[Registration],
+) -> None:
+    """``for t in all_tools: mcp.add_tool(t)`` or ``mcp.add_tool(t.fn, t.name, ...)``, where the
+    list holds ``Tool.from_function(...)`` objects. Only lists that reach this server count."""
+    for loop in ast.walk(scope):
+        if not (isinstance(loop, ast.For) and isinstance(loop.target, ast.Name)):
             continue
-        source, attr = found[0], found[1]
-        value = source.top_level(attr)
-        if isinstance(value, ast.Call) and _is_tool_from_function(value):
-            _add_from_function(project, source, value, prefix, out)
+        var = loop.target.id
+        registers = any(
+            isinstance(call, ast.Call)
+            and _is_server_attr(call.func, _REGISTER_CALLS, server_names)
+            and call.args
+            and (
+                (isinstance(call.args[0], ast.Name) and call.args[0].id == var)
+                or (
+                    isinstance(call.args[0], ast.Attribute)
+                    and isinstance(call.args[0].value, ast.Name)
+                    and call.args[0].value.id == var
+                )
+            )
+            for call in ast.walk(loop)
+        )
+        if not registers:
+            continue
+        lists: list[ast.expr] = []
+        literal = _resolve_list(module, scope, loop.iter)
+        if literal is not None:
+            lists.append(literal)
+        else:  # filtered first (tools_to_register = [t for t in all_tools if ...]): use the
+            # module-level lists of tool objects that this module defines
+            lists.extend(
+                node.value
+                for node in module.tree.body
+                if isinstance(node, ast.Assign) and isinstance(node.value, (ast.List, ast.Tuple))
+            )
+        for seq in lists:
+            assert isinstance(seq, (ast.List, ast.Tuple))
+            for element in seq.elts:
+                if isinstance(element, ast.Name):
+                    found = _tool_object(project, module, module.tree, element.id)
+                    if found is not None:
+                        _add_from_function(project, found[0], found[1], prefix, out)
+
+
+def _resolve_list(module: Module, scope: ast.AST, node: ast.expr) -> ast.expr | None:
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return node
+    if isinstance(node, ast.Name):
+        value = module.top_level(node.id)
+        if isinstance(value, (ast.List, ast.Tuple)):
+            return value
+    return None
+
+
+def _side_effect_imports(
+    project: Project,
+    module: Module,
+    server_names: set[str],
+    depth: int,
+    visited: set[tuple[Path, int, frozenset[str], str]],
+    out: list[Registration],
+    prefix: str,
+) -> None:
+    """``import app.tools`` in the server module, where ``app/tools.py`` does
+    ``from app.server import mcp`` and decorates functions with ``@mcp.tool``."""
+    for dotted, attr, level in module.imports.values():
+        targets: list[Path] = []
+        if attr is None:
+            path = project.resolve(module, dotted, level)
+            if path is not None:
+                targets.append(path)
+        else:
+            path = project.resolve(module, f"{dotted}.{attr}" if dotted else attr, level)
+            if path is not None:
+                targets.append(path)
+        for path in targets:
+            other = project.module(path)
+            if other is None or other.path == module.path:
+                continue
+            aliases = {
+                name
+                for name, (src_dotted, src_attr, src_level) in other.imports.items()
+                if src_attr in server_names
+                and project.resolve(other, src_dotted, src_level) == module.path
+            }
+            if aliases:
+                _collect(project, other, aliases, other.tree, depth + 1, visited, out, prefix)
 
 
 def _follow_mount(
@@ -265,12 +385,17 @@ def _follow_mount(
         given = _str_value(call.args[1])
     new_prefix = "_".join(p for p in (prefix, given or "") if p)
     if sub.id in _find_server_names(module.tree):
-        _collect(project, module, {sub.id}, module.tree, depth + 1, visited, out, new_prefix)
-        return
-    found = project.import_of(module, sub.id)
-    if found is not None and found[1] is not None:
+        mod, name = module, sub.id
+    else:
+        found = project.import_of(module, sub.id)
+        if found is None or found[1] is None:
+            return
         mod, name = found[0], found[1]
-        _collect(project, mod, {name}, mod.tree, depth + 1, visited, out, new_prefix)
+    mounted = (mod.path, -1, frozenset({name}), "mount")  # each server is mounted once
+    if mounted in visited:
+        return
+    visited.add(mounted)
+    _collect(project, mod, {name}, mod.tree, depth + 1, visited, out, new_prefix)
 
 
 def _follow_server_argument(

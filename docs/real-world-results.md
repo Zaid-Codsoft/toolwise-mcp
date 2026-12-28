@@ -67,6 +67,11 @@ bedrock-custom-model-import (classes that call `mcp.tool(self.method)`), iot-sit
 billing-cost-management (29 mounted sub-servers). toolwise follows the imports to the real files,
 so findings point at the line where each tool is defined.
 
+The iot-sitewise errors are real: its parameters are documented in `Args:` docstrings, but it uses
+the official SDK's FastMCP, which does not copy docstring parameters into the input schema, so the
+model sees no parameter descriptions. `toolwise check --fix` moves all 110 into
+`Annotated[..., Field(description=...)]` across the tool files, and the score goes from 61 to 84.
+
 ## What the findings say
 
 - **TW103 (no "when to use it")** is the most common finding. Most descriptions say what a tool

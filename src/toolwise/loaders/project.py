@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 MAX_FILES = 50
+MAX_FILE_BYTES = 1_000_000
+_PROJECT_MARKERS = ("pyproject.toml", "setup.cfg", "setup.py", ".git")
 MAX_DEPTH = 5
 _FROM_FUNCTION = "from_function"
 _MOUNT_CALLS = {"mount", "import_server"}
@@ -94,6 +96,20 @@ class Registration:
     function: FunctionNode
     registration: ast.expr
     prefix: str = ""
+    # the module whose code registers the tool, when that is not where it is defined
+    registered_in: Module | None = None
+
+
+def _project_root(entry: Path, chain: list[Path]) -> Path:
+    """The nearest folder above the target with pyproject.toml, setup.cfg, setup.py or .git;
+    without one, the folder that holds the target's top package. Never / or the home folder."""
+    home = Path.home().resolve()
+    for folder in [entry.parent, *entry.parents]:
+        if folder in {Path(folder.anchor), home}:
+            break
+        if any((folder / marker).exists() for marker in _PROJECT_MARKERS):
+            return folder
+    return (chain[-1] if chain else entry.parent).resolve()
 
 
 class Project:
@@ -106,11 +122,13 @@ class Project:
         while (folder / "__init__.py").exists() and folder.parent != folder:
             chain.append(folder.parent)
             folder = folder.parent
+        self.project_root = _project_root(self.entry, chain)
         candidates = [*chain, self.entry.parent, cwd, cwd / "src"]
         self.roots: list[Path] = []
         for root in candidates:
             resolved = root.resolve()
-            if resolved.is_dir() and resolved not in self.roots:
+            inside = resolved == self.project_root or self.project_root in resolved.parents
+            if resolved.is_dir() and inside and resolved not in self.roots:
                 self.roots.append(resolved)
         self._cache: dict[Path, Module | None] = {}
         self.unresolved: list[str] = []
@@ -124,6 +142,9 @@ class Project:
         if len(self._cache) >= MAX_FILES or not self._allowed(path):
             return None
         try:
+            if path.stat().st_size > MAX_FILE_BYTES:
+                self._cache[path] = None
+                return None
             source = path.read_text(encoding="utf-8")
             tree = ast.parse(source, filename=str(path))
         except (OSError, SyntaxError, UnicodeDecodeError):
@@ -134,7 +155,10 @@ class Project:
         return mod
 
     def _allowed(self, path: Path) -> bool:
+        # path is already resolved, so a symlink that points outside the project is refused
         if _EXCLUDED_PARTS & set(path.parts):
+            return False
+        if not (path == self.project_root or self.project_root in path.parents):
             return False
         return any(path == r or r in path.parents for r in self.roots)
 

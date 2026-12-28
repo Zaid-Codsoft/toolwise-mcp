@@ -295,3 +295,116 @@ def test_broken_and_missing_modules_are_skipped(tmp_path: Path) -> None:
         },
     )
     assert _names(tmp_path / "pkg/server.py", tmp_path) == ["ok"]
+
+
+def test_tool_objects_only_count_when_added_to_this_server(tmp_path: Path) -> None:
+    root = _write(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/__init__.py": "",
+            "app/objs.py": "from mcp.server.fastmcp.tools import Tool\n"
+            "def mine(x: int) -> int:\n    return x\n"
+            "def theirs(x: int) -> int:\n    return x\n"
+            "def unused(x: int) -> int:\n    return x\n"
+            "mine_tool = Tool.from_function(mine)\n"
+            "theirs_tool = Tool.from_function(theirs)\n"
+            "unused_tool = Tool.from_function(unused)\n",
+            "app/server.py": SDK + "from app.objs import mine_tool, theirs_tool, unused_tool\n"
+            "mcp = FastMCP('a')\nother = FastMCP('b')\n"
+            "mcp.add_tool(mine_tool)\nother.add_tool(theirs_tool)\n",
+        },
+    )
+    assert _names(root / "app/server.py:mcp", root) == ["mine"]  # unused_tool is never added
+
+
+def test_tool_object_lists_registered_in_a_loop(tmp_path: Path) -> None:
+    root = _write(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/__init__.py": "",
+            "app/objs.py": "from mcp.server.fastmcp.tools import Tool\n"
+            "def a(x: int) -> int:\n    return x\n"
+            "def b(x: int) -> int:\n    return x\n"
+            "a_tool = Tool.from_function(a)\nb_tool = Tool.from_function(b)\n",
+            "app/server.py": SDK + "from mcp.server.fastmcp.tools import Tool\n"
+            "from app.objs import a_tool, b_tool\n"
+            "mcp = FastMCP('a')\nall_tools = [a_tool, b_tool]\n"
+            "def c(x: int) -> int:\n    return x\n"
+            "def setup() -> None:\n"
+            "    c_tool = Tool.from_function(fn=c, name='c')\n"
+            "    mcp.add_tool(c_tool.fn, c_tool.name)\n"
+            "def run(readonly: bool) -> None:\n"
+            "    chosen = [t for t in all_tools if readonly]\n"
+            "    for tool in chosen:\n"
+            "        mcp.add_tool(tool.fn, tool.name)\n",
+        },
+    )
+    assert _names(root / "app/server.py", root) == ["a", "b", "c"]
+
+
+def test_registration_kwargs_use_the_registering_module_constants(tmp_path: Path) -> None:
+    root = _write(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/__init__.py": "",
+            "app/tools.py": "def search(q: str) -> str:\n    return q\n",
+            "app/server.py": SDK + "from app.tools import search\n"
+            "DESC = 'Search the catalog by text. Use for product questions. Returns items.'\n"
+            "mcp = FastMCP('a')\nmcp.tool(search, description=DESC)\n",
+        },
+    )
+    tool = load_static(str(root / "app/server.py"), cwd=root).tools[0]
+    assert tool.description and tool.description.startswith("Search the catalog")
+
+
+def test_side_effect_import_of_a_module_that_decorates_the_server(tmp_path: Path) -> None:
+    root = _write(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/__init__.py": "",
+            "app/server.py": SDK + "mcp = FastMCP('a')\nimport app.tools  # noqa\n",
+            "app/tools.py": "from app.server import mcp\n\n"
+            "@mcp.tool()\ndef get_order(order_id: str) -> str:\n    return order_id\n",
+        },
+    )
+    assert _names(root / "app/server.py", root) == ["get_order"]
+
+
+def test_mount_cycles_stop(tmp_path: Path) -> None:
+    root = _write(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/__init__.py": "",
+            "app/server.py": SDK + "mcp = FastMCP('a')\nsub = FastMCP('b')\n"
+            "@sub.tool()\ndef ping() -> str:\n    return ''\n"
+            "mcp.mount(sub, prefix='s')\nsub.mount(mcp, prefix='m')\n",
+        },
+    )
+    assert _names(root / "app/server.py:mcp", root) == ["s_ping"]
+
+
+def test_files_outside_the_project_are_never_read(tmp_path: Path) -> None:
+    outside = _write(
+        tmp_path / "outside",
+        {
+            "evil.py": "def register(mcp):\n    @mcp.tool()\n    def leaked() -> str:\n"
+            "        return ''\n"
+        },
+    )
+    root = _write(
+        tmp_path / "proj",
+        {
+            "pyproject.toml": "",
+            "app/__init__.py": "",
+            "app/server.py": SDK + "from app.link import register\nmcp = FastMCP('a')\n"
+            "@mcp.tool()\ndef ping() -> str:\n    return ''\nregister(mcp)\n",
+        },
+    )
+    os.symlink(outside / "evil.py", root / "app/link.py")
+    # even when the current folder is a parent of both, only the project is read
+    assert _names(root / "app/server.py", tmp_path) == ["ping"]

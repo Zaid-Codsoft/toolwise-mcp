@@ -12,6 +12,16 @@
 - Standalone `fastmcp` servers: the description is the docstring text before the first
   section (`Args:`, `Returns:`, NumPy or Sphinx), as fastmcp sends it.
 - `Prompt.from_function` and other non-tool objects are not taken for tools.
+- Also found: `import app.tools` in the server module, where `app/tools.py` imports the server and
+  decorates functions with `@mcp.tool`; and `Tool` objects registered in a loop
+  (`for t in tools: mcp.add_tool(t.fn, t.name, ...)`).
+- A `Tool.from_function(...)` object only counts when it is added to the server being checked.
+- `description=CONSTANT` in a registration call is read with the constants of the file that
+  registers the tool.
+- Only files inside the project are read: the nearest folder with `pyproject.toml`, `setup.cfg`,
+  `setup.py` or `.git` (never `/` or the home folder), even when run from a parent folder.
+  Symlinks that point outside are refused, and files over 1 MB are skipped.
+- Servers that mount each other no longer produce repeated tools.
 - All 18 real-world server files now load ([results](docs/real-world-results.md)).
 
 ## 1.0.0rc2
