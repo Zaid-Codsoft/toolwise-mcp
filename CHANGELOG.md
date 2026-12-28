@@ -37,6 +37,25 @@ Fixes and configuration:
 - JSON report: added `counts`, `score.per_resource`, `score.per_prompt` and the `resource` /
   `prompt` fields of findings. Still schema version 1.
 
+Found in review before the release, all fixed with tests:
+
+- Live mode called `tools/list` even when the server did not advertise tools, so a server
+  with only resources or prompts failed to load. A server that advertises resources but does
+  not implement `resources/templates/list` (common with the low-level SDK) now loads with no
+  templates instead of failing.
+- `--fix-unsafe` checked only a plain string default. A default in `Field("x")`,
+  `Field(default="x")` or `Annotated[..., Field(default="x")]` that is not a listed value, and
+  a default it cannot read (a constant, `default_factory`), now leave the type alone.
+- `--fix-unsafe` treated `Literal` imported under `if TYPE_CHECKING:` as available and wrote
+  an annotation that fails at import time. It now adds a real import, and reuses an alias
+  such as `from typing import Literal as L`. The same check applies to the `Annotated` and
+  `Field` imports that `--fix` adds.
+- TW305 compared name words in sorted order, so `copy_local_to_remote` and
+  `copy_remote_to_local` were reported as the same tool. Word order now counts.
+- TW106 reported arithmetic helpers such as `add` ("Add two numbers").
+- Resources whose URI cannot be read shared one `<unknown uri>` key, so their scores were
+  merged. They are now `<unknown uri: function_name>`.
+
 False positives found while checking the new rules on the 18 real-world servers, all fixed with
 tests:
 

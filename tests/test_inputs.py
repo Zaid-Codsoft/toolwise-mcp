@@ -254,13 +254,95 @@ def test_live_lists_only_advertised_capabilities() -> None:
 
     from toolwise.loaders.live import _collect
 
-    bare = _Session(type("Caps", (), {"resources": None, "prompts": None})())
+    bare = _Session(type("Caps", (), {"tools": object(), "resources": None, "prompts": None})())
     listed = anyio.run(_collect, bare)
     assert [t["name"] for t in listed["tools"]] == ["a", "b"]
     assert bare.calls == ["tools", "tools"]
     assert listed["resources"] == listed["prompts"] == []
 
-    full = _Session(type("Caps", (), {"resources": object(), "prompts": object()})())
+    caps = {"tools": object(), "resources": object(), "prompts": object()}
+    full = _Session(type("Caps", (), caps)())
     listed = anyio.run(_collect, full)
     assert full.calls == ["tools", "tools", "resources", "templates", "prompts"]
     assert listed["resourceTemplates"] == [{"uriTemplate": "x://{id}", "name": "t"}]
+
+
+class _Unsupported(Exception):
+    """Stands in for McpError / MCPError: carries an ``error.code``."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.error = type("ErrorData", (), {"code": code})()
+
+
+@needs_mcp
+def test_live_skips_tools_list_when_tools_are_not_advertised() -> None:
+    import anyio
+
+    from toolwise.loaders.live import _collect
+
+    prompts_only = _Session(type("Caps", (), {"tools": None, "resources": None, "prompts": 1})())
+    listed = anyio.run(_collect, prompts_only)
+    assert prompts_only.calls == ["prompts"] and listed["tools"] == []
+
+
+@needs_mcp
+def test_live_tolerates_missing_resource_templates_method() -> None:
+    import anyio
+
+    from toolwise.loaders.live import METHOD_NOT_FOUND, _collect
+
+    class NoTemplates(_Session):
+        async def list_resource_templates(self, params: object = None) -> _Page:
+            self.calls.append("templates")
+            raise _Unsupported(METHOD_NOT_FOUND)
+
+    session = NoTemplates(type("Caps", (), {"tools": 1, "resources": 1, "prompts": None})())
+    listed = anyio.run(_collect, session)
+    assert listed["resources"] == [{"uri": "x://1", "name": "one"}]
+    assert listed["resourceTemplates"] == []
+
+    class Broken(_Session):
+        async def list_resource_templates(self, params: object = None) -> _Page:
+            raise _Unsupported(-32603)  # an internal error is still an error
+
+    with pytest.raises(_Unsupported):
+        anyio.run(_collect, Broken(type("Caps", (), {"tools": 1, "resources": 1})()))
+
+
+LOW_LEVEL_RESOURCES_ONLY = """
+import anyio
+from mcp import types
+from mcp.server.lowlevel import Server
+from mcp.server.stdio import stdio_server
+
+
+async def list_resources(ctx, params):
+    return types.ListResourcesResult(resources=[types.Resource(uri="file:///a", name="a")])
+
+
+server = Server("resources-only", on_list_resources=list_resources)
+
+
+async def main():
+    async with stdio_server() as (read, write):
+        await server.run(read, write, server.create_initialization_options())
+
+
+anyio.run(main)
+"""
+
+
+@needs_mcp
+def test_live_low_level_server_with_only_resources(tmp_path: Path) -> None:
+    pytest.importorskip("mcp.server.lowlevel")
+    import inspect
+
+    from mcp.server.lowlevel import Server
+
+    if "on_list_resources" not in inspect.signature(Server.__init__).parameters:
+        pytest.skip("needs the mcp 2.x low-level Server")
+    script = tmp_path / "server.py"
+    script.write_text(LOW_LEVEL_RESOURCES_ONLY, encoding="utf-8")
+    server = load_live(LiveTarget(stdio=f'"{sys.executable}" "{script}"', timeout=60))
+    assert server.tools == [] and [r.uri for r in server.resources] == ["file:///a"]

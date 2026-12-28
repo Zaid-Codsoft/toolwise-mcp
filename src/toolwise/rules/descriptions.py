@@ -214,9 +214,11 @@ SIDE_EFFECT_VERBS = frozenset(
 
 _NAME_PREFIXES = frozenset({"batch", "bulk", "async", "try", "do", "tool"})
 
-# "Create a formatted timestamp range": the verb builds a value, nothing outside changes
+# "Create a formatted timestamp range" or "Add two numbers": the verb builds a value, nothing
+# outside changes
 _PURE_RE = re.compile(
-    r"\b(formatted|calculates?|computes?|without (changing|modifying|saving|sending|writing))\b",
+    r"\b(formatted|calculates?|computes?|without (changing|modifying|saving|sending|writing)|"
+    r"(two |the )?numbers|integers|(the )?sum of)\b",
     re.IGNORECASE,
 )
 

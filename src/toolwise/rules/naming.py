@@ -195,8 +195,9 @@ MAX_TOOLS = 300
 
 
 def canonical_name(name: str) -> tuple[str, ...]:
-    """Name words with synonym verbs merged, in sorted order (get_user == user_fetch)."""
-    return tuple(sorted(VERB_SYNONYMS.get(t, t) for t in name_tokens(name)))
+    """Name words with synonym verbs merged, in their order (get_user == fetchUser). The order
+    is kept: copy_local_to_remote and copy_remote_to_local are different tools."""
+    return tuple(VERB_SYNONYMS.get(t, t) for t in name_tokens(name))
 
 
 def description_words(text: str) -> frozenset[str]:

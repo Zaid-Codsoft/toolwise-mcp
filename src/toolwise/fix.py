@@ -189,29 +189,66 @@ def _apply(
     source: str, edits: dict[int, ToolEdits], refused: list[tuple[int, str, str]] | None = None
 ) -> str:
     wrapper = MetadataWrapper(cst.parse_module(source))
-    transformer = _ToolTransformer(edits)
+    imported = _imported_names(source)
+    # `from typing import Literal as L`: write L[...] instead of adding a second import
+    literal_name = "Literal" if "Literal" in imported else _typing_alias(source, "Literal")
+    transformer = _ToolTransformer(edits, literal_name or "Literal")
     module = wrapper.visit(transformer)
     if refused is not None:
         refused.extend(transformer.refused)
     if transformer.needs_annotated or transformer.needs_field or transformer.needs_literal:
-        imported = _imported_names(source)
         context = CodemodContext()
         if transformer.needs_annotated and "Annotated" not in imported:
             AddImportsVisitor.add_needed_import(context, "typing", "Annotated")
         if transformer.needs_field and "Field" not in imported:
             AddImportsVisitor.add_needed_import(context, "pydantic", "Field")
-        if transformer.needs_literal and "Literal" not in imported:
+        if transformer.needs_literal and literal_name is None:
             AddImportsVisitor.add_needed_import(context, "typing", "Literal")
         module = AddImportsVisitor(context).transform_module(module)
     return module.code
 
 
 def _imported_names(source: str) -> set[str]:
+    """Names imported with ``from x import y`` at module level and available at runtime: a
+    name imported only under ``if TYPE_CHECKING:`` would be a NameError in an annotation the
+    server evaluates."""
     names: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.ImportFrom):
-            names.update(a.asname or a.name for a in node.names)
+
+    def visit(statements: list[ast.stmt]) -> None:
+        for node in statements:
+            if isinstance(node, ast.ImportFrom):
+                names.update(a.asname or a.name for a in node.names)
+            elif isinstance(node, ast.If):
+                if not _is_type_checking(node.test):
+                    visit(node.body)
+                visit(node.orelse)
+            elif isinstance(node, ast.Try):
+                visit(node.body)
+                for handler in node.handlers:
+                    visit(handler.body)
+                visit(node.orelse)
+                visit(node.finalbody)
+
+    visit(ast.parse(source).body)
     return names
+
+
+def _typing_alias(source: str, name: str) -> str | None:
+    """The local name of ``typing.<name>`` (or ``typing_extensions.<name>``) when it is
+    imported under another name at runtime, like ``from typing import Literal as L``."""
+    runtime = _imported_names(source)
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom) and node.module in ("typing", "typing_extensions"):
+            for alias in node.names:
+                if alias.name == name and alias.asname and alias.asname in runtime:
+                    return alias.asname
+    return None
+
+
+def _is_type_checking(test: ast.expr) -> bool:
+    if isinstance(test, ast.Name):
+        return test.id == "TYPE_CHECKING"
+    return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
 
 
 def python_string(text: str) -> cst.SimpleString:
@@ -268,9 +305,10 @@ def _strip_metadata_strings(node: cst.FunctionDef) -> cst.FunctionDef:
 class _ToolTransformer(cst.CSTTransformer):
     METADATA_DEPENDENCIES = (PositionProvider,)
 
-    def __init__(self, edits: dict[int, ToolEdits]) -> None:
+    def __init__(self, edits: dict[int, ToolEdits], literal_name: str = "Literal") -> None:
         super().__init__()
         self.edits = edits
+        self.literal_name = literal_name
         self.needs_annotated = False
         self.needs_field = False
         self.needs_literal = False
@@ -308,13 +346,11 @@ class _ToolTransformer(cst.CSTTransformer):
             values = literal.get(p.name.value)
             if values is None or p.annotation is None:
                 return p
-            default = p.default
-            if isinstance(default, cst.SimpleString) and default.evaluated_value not in values:
-                self.refused.append(
-                    (def_line, p.name.value, "default value is not one of the listed values")
-                )
+            problem = _default_problem(p, values)
+            if problem is not None:
+                self.refused.append((def_line, p.name.value, problem))
                 return p
-            new = _replace_str(p.annotation.annotation, _literal_of(values))
+            new = _replace_str(p.annotation.annotation, _literal_of(values, self.literal_name))
             if new is None:
                 self.refused.append((def_line, p.name.value, "type is not a plain str"))
                 return p
@@ -393,7 +429,7 @@ class _ToolTransformer(cst.CSTTransformer):
         return decorator.with_changes(decorator=target.with_changes(args=args))
 
 
-def _literal_of(values: list[str]) -> cst.Subscript:
+def _literal_of(values: list[str], name: str = "Literal") -> cst.Subscript:
     elements = [
         cst.SubscriptElement(
             slice=cst.Index(value=python_string(v)),
@@ -403,7 +439,55 @@ def _literal_of(values: list[str]) -> cst.Subscript:
         )
         for i, v in enumerate(values)
     ]
-    return cst.Subscript(value=cst.Name("Literal"), slice=elements)
+    return cst.Subscript(value=cst.Name(name), slice=elements)
+
+
+def _field_default(call: cst.Call) -> cst.BaseExpression | None:
+    """The default of ``Field("x", ...)`` / ``Field(default="x")``; a ``default_factory`` is
+    returned as the call itself, which no check accepts."""
+    for arg in call.args:
+        if arg.keyword is None and arg.star == "":
+            return arg.value
+        if arg.keyword is not None and arg.keyword.value == "default":
+            return arg.value
+        if arg.keyword is not None and arg.keyword.value == "default_factory":
+            return call
+    return None
+
+
+def _default_problem(param: cst.Param, values: list[str]) -> str | None:
+    """Why the parameter's default stops ``Literal[values]``, or None when it is fine: no
+    default, ``None``, ``...`` (required) or a string literal that is one of the values. The
+    default may sit on the parameter, in ``= Field(...)`` or in ``Annotated[..., Field(...)]``."""
+    defaults: list[cst.BaseExpression] = []
+    if param.default is not None:
+        if _is_field_call(param.default):
+            assert isinstance(param.default, cst.Call)
+            inner = _field_default(param.default)
+            if inner is not None:
+                defaults.append(inner)
+        else:
+            defaults.append(param.default)
+    annotation = param.annotation.annotation if param.annotation is not None else None
+    if isinstance(annotation, cst.Subscript) and _name_of(annotation.value) == "Annotated":
+        for element in annotation.slice[1:]:
+            if isinstance(element.slice, cst.Index) and _is_field_call(element.slice.value):
+                call = element.slice.value
+                assert isinstance(call, cst.Call)
+                inner = _field_default(call)
+                if inner is not None:
+                    defaults.append(inner)
+    for default in defaults:
+        if isinstance(default, cst.Ellipsis) or (
+            isinstance(default, cst.Name) and default.value == "None"
+        ):
+            continue
+        if isinstance(default, cst.SimpleString):
+            if default.evaluated_value in values:
+                continue
+            return "default value is not one of the listed values"
+        return "default value is not a string literal, so it cannot be checked"
+    return None
 
 
 def _is_str(node: cst.BaseExpression) -> bool:

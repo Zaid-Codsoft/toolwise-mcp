@@ -1,8 +1,8 @@
 """Live loader: connects to a running MCP server and lists what it exposes.
 
 Needs the optional ``live`` extra (``pip install toolwise-mcp[live]``), which installs the
-official ``mcp`` package. It only calls ``initialize``, ``tools/list`` and, when the server
-advertises those capabilities, ``resources/list``, ``resources/templates/list`` and
+official ``mcp`` package. It only calls ``initialize`` and, for each capability the server
+advertises, ``tools/list``, ``resources/list`` and ``resources/templates/list``, or
 ``prompts/list``. It never calls a tool, reads a resource or gets a prompt (SRS 8.1).
 """
 
@@ -20,6 +20,7 @@ from toolwise.model import ServerModel
 
 DEFAULT_TIMEOUT = 20.0
 MAX_PAGES = 100
+METHOD_NOT_FOUND = -32601
 
 
 @dataclass(frozen=True)
@@ -162,12 +163,25 @@ async def _list_page(session: Any, method: str, cursor: str | None) -> Any:
         return await lister(cursor)
 
 
-async def _list_all(session: Any, method: str, field: str) -> list[dict[str, Any]]:
-    """Every page of one ``*/list`` method, up to MAX_PAGES."""
+def _method_not_found(exc: Exception) -> bool:
+    """A JSON-RPC "method not found" error (``McpError`` in mcp 1.x, ``MCPError`` in 2.x)."""
+    return getattr(getattr(exc, "error", None), "code", None) == METHOD_NOT_FOUND
+
+
+async def _list_all(
+    session: Any, method: str, field: str, *, optional: bool = False
+) -> list[dict[str, Any]]:
+    """Every page of one ``*/list`` method, up to MAX_PAGES. With ``optional``, a server that
+    does not implement the method gives an empty list instead of an error."""
     entries: list[dict[str, Any]] = []
     cursor: str | None = None
     for _ in range(MAX_PAGES):
-        result = await _list_page(session, method, cursor)
+        try:
+            result = await _list_page(session, method, cursor)
+        except Exception as exc:
+            if optional and _method_not_found(exc):
+                return entries
+            raise
         camel = "".join(w if i == 0 else w.title() for i, w in enumerate(field.split("_")))
         items = getattr(result, field, None) or getattr(result, camel, None) or []  # 2.x, 1.x
         entries.extend(item.model_dump(by_alias=True, exclude_none=True) for item in items)
@@ -181,16 +195,20 @@ async def _collect(session: Any) -> dict[str, list[dict[str, Any]]]:
     init = await session.initialize()
     capabilities = getattr(init, "capabilities", None)
     listed: dict[str, list[dict[str, Any]]] = {
-        "tools": await _list_all(session, "list_tools", "tools"),
+        "tools": [],
         "resources": [],
         "resourceTemplates": [],
         "prompts": [],
     }
     # only what the server says it supports; a server without them may answer with an error
+    if capabilities is None or getattr(capabilities, "tools", None) is not None:
+        listed["tools"] = await _list_all(session, "list_tools", "tools")
     if getattr(capabilities, "resources", None) is not None:
         listed["resources"] = await _list_all(session, "list_resources", "resources")
+        # the resources capability covers templates, but servers built on the low-level SDK
+        # often implement only resources/list
         listed["resourceTemplates"] = await _list_all(
-            session, "list_resource_templates", "resource_templates"
+            session, "list_resource_templates", "resource_templates", optional=True
         )
     if getattr(capabilities, "prompts", None) is not None:
         listed["prompts"] = await _list_all(session, "list_prompts", "prompts")

@@ -223,7 +223,7 @@ def test_unknown_resource_uri(tmp_path: Path) -> None:
         """,
     )
     resource = load_static(str(path)).resources[0]
-    assert resource.uri == "<unknown uri>" and not resource.template
+    assert resource.uri == "<unknown uri: data>" and not resource.template
 
 
 def test_nothing_registered_is_still_a_load_error(tmp_path: Path) -> None:
@@ -322,3 +322,30 @@ def test_prompt_arguments_with_param_defs() -> None:
     prompt = PromptDef(name="p", description="A prompt.", arguments=[ParamDef(name="x")])
     result = check_server(ServerModel(source="m", prompts=[prompt]), Config(select=["TW5"]))
     assert [f.rule_id for f in result.findings] == ["TW512"]
+
+
+def test_resources_with_unknown_uris_keep_separate_scores(tmp_path: Path) -> None:
+    path = write(
+        tmp_path,
+        "server.py",
+        """
+        from mcp.server.fastmcp import FastMCP
+        from uris import make
+
+        mcp = FastMCP("x")
+
+
+        @mcp.resource(make("a"))
+        def first() -> str:
+            return ""
+
+
+        @mcp.resource(make("b"))
+        def second() -> str:
+            \"\"\"Second.\"\"\"
+            return ""
+        """,
+    )
+    server = load_static(str(path))
+    result = check_server(server)
+    assert result.score.per_resource == {"<unknown uri: first>": 90, "<unknown uri: second>": 100}

@@ -844,6 +844,7 @@ def _read_prompt(
 
 
 UNKNOWN_URI = "<unknown uri>"
+"""Shown as ``<unknown uri: function>``, so two such resources keep separate scores."""
 
 
 def _read_resource(
@@ -857,7 +858,7 @@ def _read_resource(
     uri = _str_value(kwargs.get("uri") or kwargs.get("uri_template"))
     if uri is None and positional:
         uri = _str_value(positional[0])
-    uri = uri or UNKNOWN_URI
+    uri = uri or f"{UNKNOWN_URI[:-1]}: {node.name}>"
     description = _str_value(kwargs.get("description"))
     if description is None and docstring:
         description = _docstring_summary(docstring) if parses else docstring

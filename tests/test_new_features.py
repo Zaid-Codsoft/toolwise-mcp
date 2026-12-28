@@ -241,3 +241,97 @@ def test_description_with_imported_constant(tmp_path: Path) -> None:
     by_name = {t.name: t.description for t in server.tools}
     assert by_name["credits"] == "Get credits. Pagination waits up to ... seconds."
     assert by_name["invoices"] == "Get invoices. ..."
+
+
+DEFAULTS_SERVER = '''
+from typing import TYPE_CHECKING, Annotated
+
+from mcp.server.fastmcp import FastMCP
+from pydantic import Field
+
+if TYPE_CHECKING:
+    from typing import Literal
+
+mcp = FastMCP("orders")
+DEFAULT_SORT = "newest"
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+def list_orders(
+    unit: Annotated[str, Field(description="One of 'c' or 'f'.", default="k")],
+    fmt: Annotated[str, Field(description="One of 'csv' or 'tsv'.", default_factory=str)],
+    side: Annotated[str, Field(description="One of 'buy' or 'sell'.", default="buy")],
+    status: str = Field("pending", description="One of 'open', 'shipped' or 'closed'."),
+    sort: Annotated[str, Field(description="Either 'asc' or 'desc'.")] = DEFAULT_SORT,
+    kind: str = Field(..., description="One of 'a' or 'b'."),
+) -> str:
+    """List orders. Use when asked. Returns order ids."""
+    return ""
+'''
+
+
+def test_fix_unsafe_checks_field_and_constant_defaults(tmp_path: Path) -> None:
+    path = _server(tmp_path, DEFAULTS_SERVER)
+    result = check_server(load_static(str(path)))
+    fix = plan_fixes(result, unsafe=True)[0]
+    reasons = sorted(reason for _, reason in fix.skipped)
+    assert reasons == [
+        "default value is not a string literal, so it cannot be checked",
+        "default value is not a string literal, so it cannot be checked",
+        "default value is not one of the listed values",
+        "default value is not one of the listed values",
+    ]
+    assert 'status: str = Field("pending"' in fix.fixed  # "pending" is not listed
+    assert "sort: Annotated[str," in fix.fixed  # DEFAULT_SORT cannot be checked
+    assert 'unit: Annotated[str, Field(description="One of' in fix.fixed  # default "k"
+    assert "fmt: Annotated[str," in fix.fixed  # default_factory
+    assert 'kind: Literal["a", "b"] = Field(...' in fix.fixed  # `...` means required
+    assert 'side: Annotated[Literal["buy", "sell"]' in fix.fixed
+
+
+def test_fix_unsafe_imports_literal_imported_only_for_type_checking(tmp_path: Path) -> None:
+    path = _server(tmp_path, DEFAULTS_SERVER)
+    fixed = plan_fixes(check_server(load_static(str(path))), unsafe=True)[0].fixed
+    # the TYPE_CHECKING import does not exist at runtime, so a real one is added
+    assert fixed.splitlines()[0].startswith("from typing import Literal")
+
+
+def test_fix_unsafe_uses_an_existing_literal_alias(tmp_path: Path) -> None:
+    body = ENUM_SERVER.replace(
+        "from typing import Annotated, Optional",
+        "from typing import Annotated, Optional\nfrom typing import Literal as L",
+    )
+    path = _server(tmp_path, body)
+    fixed = plan_fixes(check_server(load_static(str(path))), unsafe=True)[0].fixed
+    assert 'Annotated[L["open", "shipped", "cancelled"]' in fixed
+    assert "from typing import Literal\n" not in fixed and "Literal," not in fixed
+    ast.parse(fixed)
+
+
+def test_overlap_keeps_word_order() -> None:
+    def tool(name: str) -> ToolDef:
+        return ToolDef(name=name, description=f"Copy files ({name}).")
+
+    server = ServerModel(
+        source="x",
+        tools=[
+            tool("copy_local_to_remote"),
+            tool("copy_remote_to_local"),
+            tool("get_user"),
+            tool("fetchUser"),
+        ],
+    )
+    found = [f.message for f in check_server(server).findings if f.rule_id == "TW305"]
+    assert len(found) == 1 and "'get_user' and 'fetchUser'" in found[0]
+
+
+def test_error_behavior_skips_arithmetic() -> None:
+    server = ServerModel(
+        source="x",
+        tools=[
+            ToolDef(name="add", description="Add two numbers and return the result."),
+            ToolDef(name="add_member", description="Add a member to the team."),
+        ],
+    )
+    found = [f.tool for f in check_server(server).findings if f.rule_id == "TW106"]
+    assert found == ["add_member"]
