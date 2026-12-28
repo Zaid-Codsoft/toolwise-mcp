@@ -43,7 +43,11 @@ DESTRUCTIVE_VERBS = frozenset(
     dimension="behavior",
 )
 def missing_destructive_hint(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
-    if "destructiveHint" in tool.annotations or tool.annotations.get("readOnlyHint") is True:
+    if (
+        "destructiveHint" in tool.annotations
+        or tool.annotations.get("readOnlyHint") is True
+        or "_dynamic" in tool.annotations  # computed at runtime, can't be judged statically
+    ):
         return
     verbs = sorted(set(name_tokens(tool.name)) & DESTRUCTIVE_VERBS)
     if verbs:
@@ -90,7 +94,11 @@ READ_VERBS = frozenset(
     dimension="behavior",
 )
 def missing_readonly_hint(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
-    if "readOnlyHint" in tool.annotations or tool.annotations.get("destructiveHint") is True:
+    if (
+        "readOnlyHint" in tool.annotations
+        or tool.annotations.get("destructiveHint") is True
+        or "_dynamic" in tool.annotations
+    ):
         return
     tokens = name_tokens(tool.name)
     writes = set(tokens) & (DESTRUCTIVE_VERBS | WRITE_WORDS)

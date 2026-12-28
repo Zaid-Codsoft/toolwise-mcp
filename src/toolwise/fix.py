@@ -96,6 +96,16 @@ def plan_fixes(result: CheckResult, root: Path | None = None) -> list[FileFix]:
             assert param.doc_description is not None
             edits.describe[param.name] = param.doc_description
         elif finding.rule_id in HINT_RULES:
+            if tool.annotations_by_name:
+                skipped[path].append(
+                    (finding, "annotations= is a shared constant; add the hint where it is defined")
+                )
+                continue
+            if tool.registered_by == "call":
+                skipped[path].append(
+                    (finding, "tool is registered with a call; add annotations= to that call")
+                )
+                continue
             edits.hints[HINT_RULES[finding.rule_id]] = True
         elif finding.rule_id == "TW403":
             edits.strip_invisible = True

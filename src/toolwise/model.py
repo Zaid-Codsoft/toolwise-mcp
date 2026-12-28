@@ -74,6 +74,10 @@ class ToolDef(BaseModel):
     """Rule ids disabled for this tool with ``# toolwise: disable=...``."""
     location: SourceLocation = Field(default_factory=SourceLocation)
     origin: Literal["static", "live"] = "static"
+    # "call" for tools registered with mcp.tool(fn) / mcp.add_tool(fn) instead of a decorator
+    registered_by: Literal["decorator", "call"] = "decorator"
+    # True when annotations= is a name (annotations=READ_ONLY), so --fix cannot edit it in place
+    annotations_by_name: bool = False
     function_name: str | None = None
     """Python function that implements the tool (static mode)."""
     returns_description: str | None = None

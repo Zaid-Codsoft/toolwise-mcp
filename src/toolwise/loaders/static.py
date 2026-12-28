@@ -10,9 +10,12 @@ the name, the description (``description=`` or the docstring), parameter types a
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 import sys
+import textwrap
 from collections.abc import Iterable
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -92,10 +95,18 @@ def load_static(target: str, cwd: Path | None = None) -> ServerModel:
 
     lines = source.splitlines()
     display_path = _display_path(path, cwd or Path.cwd())
-    tools = [
-        _read_tool(node, decorator, lines, display_path)
-        for node, decorator in _tool_functions(tree, server_names)
-    ]
+    constants_token = _CONSTANTS.set(_module_constants(tree))
+    expressions_token = _EXPRESSIONS.set(_module_expressions(tree))
+    try:
+        tools = [
+            _read_tool(node, decorator, lines, display_path)
+            for node, decorator in _tool_functions(tree, server_names)
+        ]
+    finally:
+        _CONSTANTS.reset(constants_token)
+        _EXPRESSIONS.reset(expressions_token)
+    if _parses_docstrings(tree):
+        tools = [_with_docstring_descriptions(t) for t in tools]
     if not tools:  # a silent "0 tools, score 100" would pass CI by mistake
         raise LoadError(
             f"No tools found in {path}. toolwise looks for functions decorated with "
@@ -103,6 +114,16 @@ def load_static(target: str, cwd: Path | None = None) -> ServerModel:
             "If tools are registered another way, try --import or a live mode."
         )
     return ServerModel(source=str(display_path), tools=tools)
+
+
+def _with_docstring_descriptions(tool: ToolDef) -> ToolDef:
+    params = [
+        p.model_copy(update={"description": p.doc_description})
+        if not p.description and p.doc_description
+        else p
+        for p in tool.params
+    ]
+    return tool.model_copy(update={"params": params})
 
 
 def _display_path(path: Path, cwd: Path) -> Path:
@@ -159,22 +180,53 @@ def _call_name(func: ast.expr) -> str:
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 
+_REGISTER_CALLS = {"tool", "add_tool"}
+
+
+def _is_server_attr(node: ast.expr, attrs: set[str], server_names: set[str]) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr in attrs
+        and (owner := _owner_name(node.value)) is not None
+        and (not server_names or owner in server_names)
+    )
+
+
 def _tool_functions(
     tree: ast.Module, server_names: set[str]
 ) -> Iterable[tuple[FunctionNode, ast.expr]]:
+    """Tool functions with the decorator or call that registers them.
+
+    Covers ``@mcp.tool`` / ``@mcp.tool(...)`` and, for functions defined in the same file,
+    ``mcp.tool(fn, ...)`` and ``mcp.add_tool(fn, ...)``.
+    """
+    functions: dict[str, FunctionNode] = {}
+    seen: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
+        functions.setdefault(node.name, node)
         for decorator in node.decorator_list:
             target = decorator.func if isinstance(decorator, ast.Call) else decorator
-            if (
-                isinstance(target, ast.Attribute)
-                and target.attr == "tool"
-                and (owner := _owner_name(target.value)) is not None
-                and (not server_names or owner in server_names)
-            ):
+            if _is_server_attr(target, {"tool"}, server_names):
+                seen.add(id(node))
                 yield node, decorator
                 break
+    calls = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and _is_server_attr(n.func, _REGISTER_CALLS, server_names)
+        and n.args
+        and isinstance(n.args[0], ast.Name)
+    ]
+    for call in sorted(calls, key=lambda c: (c.lineno, c.col_offset)):
+        arg = call.args[0]
+        assert isinstance(arg, ast.Name)
+        func = functions.get(arg.id)
+        if func is not None and id(func) not in seen:
+            seen.add(id(func))
+            yield func, call
 
 
 def _owner_name(node: ast.expr) -> str | None:
@@ -199,10 +251,12 @@ def _read_tool(node: FunctionNode, decorator: ast.expr, lines: list[str], path: 
     first_line = min([node.lineno, *(d.lineno for d in node.decorator_list)])
     return ToolDef(
         name=name,
+        registered_by="decorator" if decorator in node.decorator_list else "call",
         description=description,
         title=_str_value(kwargs.get("title")),
         params=params,
         annotations=_annotations(kwargs.get("annotations")),
+        annotations_by_name=isinstance(kwargs.get("annotations"), ast.Name),
         suppressed=_suppressions(lines, first_line, node, docstring or ""),
         location=SourceLocation(file=path, line=node.lineno, column=node.col_offset + 1),
         origin="static",
@@ -218,23 +272,129 @@ def _decorator_kwargs(decorator: ast.expr) -> dict[str, ast.expr]:
     return {kw.arg: kw.value for kw in decorator.keywords if kw.arg is not None}
 
 
+# module-level string constants of the file being loaded, so description=SOME_CONSTANT works
+_CONSTANTS: ContextVar[dict[str, str] | None] = ContextVar("toolwise_constants", default=None)
+
+
+# module-level ``NAME = <expression>`` of the file being loaded: type aliases such as
+# ``RepoPath = Annotated[str, Field(description=...)]`` and ``READ_ONLY = ToolAnnotations(...)``
+_EXPRESSIONS: ContextVar[dict[str, ast.expr] | None] = ContextVar("toolwise_exprs", default=None)
+
+
+def _module_expressions(tree: ast.Module) -> dict[str, ast.expr]:
+    found: dict[str, ast.expr] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target, value = node.target, node.value
+        else:
+            continue
+        if isinstance(target, ast.Name):
+            found[target.id] = value
+    return found
+
+
+def _resolve(node: ast.expr | None) -> ast.expr | None:
+    """Follow a module-level name to the expression it was assigned, a few steps deep."""
+    names = _EXPRESSIONS.get() or {}
+    for _ in range(5):
+        if isinstance(node, ast.Name) and node.id in names:
+            node = names[node.id]
+        else:
+            break
+    return node
+
+
+def _module_constants(tree: ast.Module) -> dict[str, str]:
+    """``NAME = "text"`` at module level, in order, so later constants can use earlier ones."""
+    found: dict[str, str] = {}
+    token = _CONSTANTS.set(found)
+    try:
+        for node in tree.body:
+            target: ast.expr | None = None
+            value: ast.expr | None = None
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                target, value = node.targets[0], node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                target, value = node.target, node.value
+            if isinstance(target, ast.Name) and value is not None:
+                text = _str_value(value)
+                if text is not None:
+                    found[target.id] = text
+    finally:
+        _CONSTANTS.reset(token)
+    return found
+
+
 def _str_value(node: ast.expr | None) -> str | None:
+    """A string known without running code: a literal, "a" + "b", a module constant,
+    or textwrap.dedent / inspect.cleandoc / .strip() of one of those."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
+    if isinstance(node, ast.Name):
+        return (_CONSTANTS.get() or {}).get(node.id)
+    if isinstance(node, ast.JoinedStr):  # f-string: known parts kept, unknown ones as "..."
+        parts = []
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue):
+                known = _str_value(value.value)
+                parts.append(known if known is not None else "...")
+        return "".join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _str_value(node.left), _str_value(node.right)
+        return left + right if left is not None and right is not None else None
+    if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
+        inner = _str_value(node.args[0])
+        if inner is None:
+            return None
+        name = _call_name(node.func)
+        if name == "dedent":
+            return textwrap.dedent(inner)
+        if name == "cleandoc":
+            return inspect.cleandoc(inner)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "strip"
+        and not node.args
+    ):
+        inner = _str_value(node.func.value)
+        return inner.strip() if inner is not None else None
     return None
 
 
+DYNAMIC_ANNOTATIONS = "_dynamic"
+
+_HINT_KEYS = {
+    "read_only_hint": "readOnlyHint",
+    "destructive_hint": "destructiveHint",
+    "idempotent_hint": "idempotentHint",
+    "open_world_hint": "openWorldHint",
+}
+
+
 def _annotations(node: ast.expr | None) -> dict[str, Any]:
-    """Read ``annotations={...}`` or ``annotations=ToolAnnotations(...)``."""
+    """Read ``annotations={...}`` or ``annotations=ToolAnnotations(...)``, also through a
+    module-level constant, with snake_case keys (``read_only_hint``) mapped to camelCase."""
+    node = _resolve(node)
     result: dict[str, Any] = {}
+    if node is not None and not (
+        isinstance(node, ast.Dict)
+        or (isinstance(node, ast.Call) and _call_name(node.func) == "ToolAnnotations")
+    ):
+        # built at runtime (a helper call or an imported name): unknown, so hint rules skip it
+        return {DYNAMIC_ANNOTATIONS: ast.unparse(node)}
     if isinstance(node, ast.Dict):
         for key, value in zip(node.keys, node.values, strict=True):
             if isinstance(key, ast.Constant) and isinstance(key.value, str):
-                result[key.value] = _literal(value)
+                result[_HINT_KEYS.get(key.value, key.value)] = _literal(value)
     elif isinstance(node, ast.Call):
         for kw in node.keywords:
             if kw.arg is not None:
-                result[kw.arg] = _literal(kw.value)
+                result[_HINT_KEYS.get(kw.arg, kw.arg)] = _literal(kw.value)
     return result
 
 
@@ -256,12 +416,13 @@ def _read_params(node: FunctionNode, doc_params: dict[str, str], path: Path) -> 
     for arg, default in pairs:
         if arg.arg in _SKIPPED_PARAMS or _is_context(arg.annotation):
             continue
-        base = _base_type(arg.annotation)
+        resolved = _resolve(arg.annotation)  # a module-level alias such as RepoPath
+        base = _base_type(resolved)
         yield ParamDef(
             name=arg.arg,
             annotation=ast.unparse(arg.annotation) if arg.annotation is not None else None,
             required=default is None or _is_required_field(default),
-            description=_field_description(arg.annotation) or _field_description(default),
+            description=_field_description(resolved) or _field_description(default),
             doc_description=doc_params.get(arg.arg),
             has_type=base is not None and ast.unparse(base) not in _UNTYPED,
             enum=_literal_values(base),
@@ -297,8 +458,22 @@ def _literal_values(node: ast.expr | None) -> list[Any] | None:
 
 
 def _is_context(annotation: ast.expr | None) -> bool:
+    """``Context``, ``mcp.Context``, ``Context[...]``, also inside ``Optional[...]``,
+    ``Context | None`` or ``Annotated[Context, ...]``."""
     if annotation is None:
         return False
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        return _is_context(annotation.left) or _is_context(annotation.right)
+    if isinstance(annotation, ast.Subscript) and _call_name(annotation.value) in {
+        "Optional",
+        "Annotated",
+        "Union",
+    }:
+        inner = annotation.slice
+        items = inner.elts if isinstance(inner, ast.Tuple) else [inner]
+        if _call_name(annotation.value) == "Annotated":
+            items = items[:1]
+        return any(_is_context(item) for item in items)
     text = ast.unparse(annotation)
     return any(
         text == t or text.endswith("." + t) or text.startswith(t + "[") for t in _CONTEXT_TYPES
@@ -366,7 +541,33 @@ def _docstring_params(docstring: str) -> dict[str, str]:
             params[current] = match.group(3).strip()
         elif current is not None:
             params[current] = f"{params[current]} {raw.strip()}".strip()
+    for match in _SPHINX_PARAM_RE.finditer(docstring):
+        params.setdefault(match.group(1), " ".join(match.group(2).split()))
     return {name: text for name, text in params.items() if text}
+
+
+_SPHINX_PARAM_RE = re.compile(
+    r"^\s*:param\s+(?:[\w\[\], .|]+\s+)?(\w+):\s*(.+?)(?=^\s*:|\Z)", re.M | re.S
+)
+
+
+def _parses_docstrings(tree: ast.Module) -> bool:
+    """True when the server uses the standalone ``fastmcp`` package, which copies docstring
+    parameter descriptions (Google, NumPy, Sphinx) into the input schema. The official SDK's
+    FastMCP / MCPServer do not."""
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.module
+            and node.level == 0
+            and (node.module == "fastmcp" or node.module.startswith("fastmcp."))
+        ):
+            return True
+        if isinstance(node, ast.Import) and any(
+            a.name == "fastmcp" or a.name.startswith("fastmcp.") for a in node.names
+        ):
+            return True
+    return False
 
 
 def _docstring_returns(docstring: str) -> str | None:

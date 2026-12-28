@@ -122,3 +122,111 @@ def test_no_tools_is_a_load_error(tmp_path: Path) -> None:
 )
 def test_split_target_handles_windows_drives(target: str, expected: tuple[str, str | None]) -> None:
     assert split_target(target) == expected
+
+
+def test_tools_registered_with_calls(tmp_path: Path) -> None:
+    path = tmp_path / "s.py"
+    path.write_text(
+        "from fastmcp import FastMCP\nmcp = FastMCP('x')\n\n"
+        "def delete_item(item_id: str) -> str:\n    return item_id\n\n"
+        "def list_items() -> list[str]:\n    return []\n\n"
+        "@mcp.tool\ndef ping() -> str:\n    return 'pong'\n\n"
+        "mcp.tool(delete_item, name='remove_item')\nmcp.add_tool(list_items)\nmcp.tool(ping)\n"
+        "helper.tool(list_items)\n",
+        encoding="utf-8",
+    )
+    tools = load_static(str(path)).tools
+    assert [(t.name, t.registered_by) for t in tools] == [
+        ("ping", "decorator"),
+        ("remove_item", "call"),
+        ("list_items", "call"),
+    ]
+
+
+def test_descriptions_from_module_constants(tmp_path: Path) -> None:
+    path = tmp_path / "s.py"
+    path.write_text(
+        "import textwrap\nfrom fastmcp import FastMCP\nmcp = FastMCP('x')\n"
+        "BASE = 'Fetch a page.'\n"
+        "DESC = BASE + ' Use when the user gives a URL.'\n"
+        "OTHER = textwrap.dedent('''\\n    Look up a word. Returns its meaning.\\n''').strip()\n\n"
+        "@mcp.tool(description=DESC)\ndef fetch_page(url: str) -> str:\n    return url\n\n"
+        "@mcp.tool(description=OTHER)\ndef define_word(word: str) -> str:\n    return word\n\n"
+        "@mcp.tool(description=UNKNOWN)\ndef other_tool() -> str:\n    return ''\n",
+        encoding="utf-8",
+    )
+    first, second, third = load_static(str(path)).tools
+    assert first.description == "Fetch a page. Use when the user gives a URL."
+    assert second.description == "Look up a word. Returns its meaning."
+    assert third.description in (None, "")
+
+
+def test_standalone_fastmcp_reads_docstring_params(tmp_path: Path) -> None:
+    body = (
+        "mcp = FastMCP('x')\n\n@mcp.tool\ndef get_user(user_id: int, region: str) -> str:\n"
+        '    """Get a user.\n\n    Args:\n        user_id: Numeric user id.\n\n'
+        '    :param region: Region code, e.g. eu.\n    """\n    return ""\n'
+    )
+    standalone = tmp_path / "a.py"
+    standalone.write_text("from fastmcp import FastMCP\n" + body, encoding="utf-8")
+    sdk = tmp_path / "b.py"
+    sdk.write_text("from mcp.server.fastmcp import FastMCP\n" + body, encoding="utf-8")
+    a = {p.name: p.description for p in load_static(str(standalone)).tools[0].params}
+    b = {p.name: p.description for p in load_static(str(sdk)).tools[0].params}
+    assert a == {"user_id": "Numeric user id.", "region": "Region code, e.g. eu."}
+    assert not any(b.values())
+
+
+def test_type_aliases_and_annotation_constants(tmp_path: Path) -> None:
+    path = tmp_path / "s.py"
+    path.write_text(
+        "from typing import Annotated\nfrom pydantic import Field\n"
+        "from mcp.server.mcpserver import MCPServer\nfrom mcp.types import ToolAnnotations\n"
+        "RepoPath = Annotated[str, Field(description='Path to the repository.')]\n"
+        "READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False)\n"
+        "server = MCPServer('x')\n\n"
+        "@server.tool(annotations=READ_ONLY)\ndef git_status(repo_path: RepoPath) -> str:\n"
+        "    return ''\n",
+        encoding="utf-8",
+    )
+    tool = load_static(str(path)).tools[0]
+    assert tool.params[0].description == "Path to the repository."
+    assert tool.annotations == {"readOnlyHint": True, "destructiveHint": False}
+    assert tool.annotations_by_name
+
+
+def test_fstring_descriptions_and_dynamic_annotations(tmp_path: Path) -> None:
+    from toolwise.engine import check_server
+
+    path = tmp_path / "s.py"
+    path.write_text(
+        "from typing import Annotated\nfrom pydantic import Field\n"
+        "from mcp.server.mcpserver import MCPServer\nfrom helpers import writes\n"
+        "LIMIT = 5\nserver = MCPServer('x')\n\n"
+        "@server.tool(description='Delete a branch. Use when asked. Returns nothing.',\n"
+        "             annotations=writes(destructive=True))\n"
+        "def delete_branch(name: Annotated[str, Field(description=(\n"
+        "        'Branch name. ' f'At most {LIMIT} words.'))]) -> None:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    server = load_static(str(path))
+    assert server.tools[0].params[0].description == "Branch name. At most ... words."
+    rules = {f.rule_id for f in check_server(server).findings}
+    assert "TW401" not in rules and "TW201" not in rules
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    ["Optional[Context]", "Context | None", "Annotated[Context, 'x']", "Union[Context, None]"],
+)
+def test_wrapped_context_params_are_skipped(tmp_path: Path, annotation: str) -> None:
+    path = tmp_path / "s.py"
+    path.write_text(
+        "from typing import Annotated, Optional, Union\n"
+        "from mcp.server.fastmcp import FastMCP, Context\n"
+        f"mcp = FastMCP('x')\n\n@mcp.tool()\n"
+        f"def ping(ctx: {annotation} = None) -> str:\n    return ''\n",
+        encoding="utf-8",
+    )
+    assert load_static(str(path)).tools[0].params == []

@@ -35,7 +35,7 @@ pip install --pre "toolwise-mcp[live]"    # also check a running server (any lan
 pip install --pre "toolwise-mcp[llm]"     # also draft new descriptions with --llm-rewrite
 ```
 
-The current release is a release candidate (1.0.0rc1), so pip needs `--pre` until 1.0.0 is out.
+The current release is a release candidate (1.0.0rc2), so pip needs `--pre` until 1.0.0 is out.
 
 From source:
 
@@ -169,6 +169,10 @@ print(result.score.total, [f.rule_id for f in result.findings])
 ## Your own rules
 
 Plugins register rules through the `toolwise.rules` entry point group. See [docs/writing-rules.md](docs/writing-rules.md).
+
+## Tested on real servers
+
+toolwise has been run on servers from awslabs/mcp, modelcontextprotocol/servers and the fastmcp examples. Scores, findings and the false positives this fixed are in [docs/real-world-results.md](docs/real-world-results.md).
 
 ## FAQ
 

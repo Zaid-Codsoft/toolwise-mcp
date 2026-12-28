@@ -27,4 +27,5 @@
 - [CI guide](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/ci.md)
 - [JSON report format](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/json-report.md)
 - [Writing plugin rules](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/writing-rules.md)
+- [Real-world results](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/real-world-results.md): scores for servers from awslabs/mcp, modelcontextprotocol/servers and fastmcp
 - [Using toolwise with AI coding agents](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/ai-agents.md)

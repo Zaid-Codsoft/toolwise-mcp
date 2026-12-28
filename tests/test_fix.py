@@ -51,7 +51,7 @@ def test_fix_keeps_comments_and_logic(fixtures: Path, tmp_path: Path) -> None:
 def test_fix_adds_missing_imports(tmp_path: Path) -> None:
     path = tmp_path / "s.py"
     path.write_text(
-        "from fastmcp import FastMCP\n\nmcp = FastMCP('x')\n\n\n@mcp.tool\n"
+        "from mcp.server.fastmcp import FastMCP\n\nmcp = FastMCP('x')\n\n\n@mcp.tool\n"
         "def get_user(user_id: int) -> str:\n"
         '    """Get a user. Use when asked. Returns the name.\n\n    Args:\n'
         '        user_id: Numeric user id.\n    """\n    return ""\n',
@@ -69,7 +69,8 @@ def test_fix_adds_missing_imports(tmp_path: Path) -> None:
 def test_fix_extends_existing_annotated_and_field_default(tmp_path: Path) -> None:
     path = tmp_path / "s.py"
     path.write_text(
-        "from typing import Annotated\nfrom pydantic import Field\nfrom fastmcp import FastMCP\n"
+        "from typing import Annotated\nfrom pydantic import Field\n"
+        "from mcp.server.fastmcp import FastMCP\n"
         "from mcp.types import ToolAnnotations\n\nmcp = FastMCP('x')\n\n\n"
         "@mcp.tool(annotations=ToolAnnotations(title='Remove'))\n"
         "def remove_tag(tag: Annotated[str, 'meta'], n: int = Field(default=1)) -> None:\n"
@@ -100,7 +101,7 @@ def test_fix_strips_invisible_characters(tmp_path: Path) -> None:
 def test_param_without_annotation_is_skipped(tmp_path: Path) -> None:
     path = tmp_path / "s.py"
     path.write_text(
-        "from fastmcp import FastMCP\nmcp = FastMCP('x')\n\n"
+        "from mcp.server.fastmcp import FastMCP\nmcp = FastMCP('x')\n\n"
         "@mcp.tool(annotations={'readOnlyHint': True})\n"
         "def show_item(item):\n"
         '    """Show one item. Use when asked. Returns it.\n\n'
@@ -130,7 +131,7 @@ def test_cli_fix_reports_remaining(fixtures: Path, tmp_path: Path) -> None:
 def test_fix_only_touches_the_tool_not_a_same_named_helper(tmp_path: Path) -> None:
     path = tmp_path / "s.py"
     path.write_text(
-        "from fastmcp import FastMCP\nmcp = FastMCP('x')\n\n\n"
+        "from mcp.server.fastmcp import FastMCP\nmcp = FastMCP('x')\n\n\n"
         "class Helper:\n    def delete_order(self, order_id: str) -> None:\n        pass\n\n\n"
         "@mcp.tool()\ndef delete_order(order_id: str) -> str:\n"
         '    """Delete an order. Use when asked. Returns the id.\n\n    Args:\n'
@@ -168,3 +169,16 @@ def test_diff_goes_to_stderr_and_is_relative(fixtures: Path, tmp_path: Path, mon
 
     json.loads(result.stdout)  # stdout stays valid JSON
     assert "--- a/bad_server.py" in result.stderr
+
+
+def test_hint_fix_is_skipped_for_call_registered_tools(tmp_path: Path) -> None:
+    path = tmp_path / "s.py"
+    path.write_text(
+        "from fastmcp import FastMCP\nmcp = FastMCP('x')\n\n"
+        "def delete_item(item_id: str) -> str:\n    return item_id\n\n"
+        "mcp.tool(delete_item)\n",
+        encoding="utf-8",
+    )
+    fixes = plan_fixes(_check(path))  # type: ignore[arg-type]
+    assert not any(f.changed for f in fixes)
+    assert any("registered with a call" in reason for f in fixes for _, reason in f.skipped)
