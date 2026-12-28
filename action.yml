@@ -19,10 +19,16 @@ inputs:
   version:
     description: "toolwise-mcp version to install. Empty installs the copy of the action itself."
     default: ""
+  base:
+    description: "Git ref to compare with, e.g. origin/main or the pull request base sha. The job summary then shows the score change (82 -> 87) and the new and fixed findings. Empty skips the comparison."
+    default: ""
 outputs:
   score:
     description: Overall score, 0 to 100.
     value: ${{ steps.score.outputs.score }}
+  base-score:
+    description: Score at the base ref (empty without base, or when the target is new).
+    value: ${{ steps.compare.outputs.base-score }}
 runs:
   using: composite
   steps:
@@ -64,6 +70,55 @@ runs:
           echo
           echo '```'
           toolwise check "${target[@]}" "${extra[@]}" --format text 2>&1 || true
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+    - name: Compare with base
+      id: compare
+      if: inputs.base != ''
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        ARGS: ${{ inputs.args }}
+        BASE: ${{ inputs.base }}
+      run: |
+        target=()
+        if [ -n "$TARGET" ]; then target=("$TARGET"); fi
+        read -r -a extra <<< "$ARGS"
+        # rule and config flags apply to both sides; --min-score and the like are not needed here
+        cmp_args=()
+        for ((i = 0; i < ${#extra[@]}; i++)); do
+          case "${extra[$i]}" in
+            --select|--ignore|--config) cmp_args+=("${extra[$i]}" "${extra[$((i + 1))]}"); i=$((i + 1)) ;;
+          esac
+        done
+        ref="$BASE"
+        if ! git rev-parse --verify --quiet "$ref^{commit}" > /dev/null; then
+          # a shallow checkout: fetch the base branch or commit
+          name="${ref#origin/}"
+          if git fetch --no-tags --depth=1 origin "$name" 2> /dev/null; then ref=FETCH_HEAD; fi
+        fi
+        toolwise check "${target[@]}" "${cmp_args[@]}" --base "$ref" --format json > toolwise-compare.json || true
+        python - <<'PY'
+        import json, os
+        try:
+            with open("toolwise-compare.json", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = None
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            if data and data["base"]["present"]:
+                out.write(f"base-score={data['base']['score']}\n")
+        if data:
+            base = data["base"]["score"] if data["base"]["present"] else "new"
+            line = f"Score {base} -> {data['head']['score']}"
+            print(f"::notice title=toolwise score::{line}. "
+                  f"{len(data['new_findings'])} new, {len(data['fixed_findings'])} fixed.")
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                summary.write(f"### toolwise: {line}\n\n")
+        PY
+        {
+          echo '```'
+          toolwise check "${target[@]}" "${cmp_args[@]}" --base "$ref" --format text 2>&1 || true
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
     - name: Write SARIF

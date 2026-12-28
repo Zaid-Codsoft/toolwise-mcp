@@ -1,10 +1,11 @@
-"""Command line interface: ``check``, ``score``, ``badge``, ``rules``, ``explain``, ``lsp`` and
-``init``."""
+"""Command line interface: ``check``, ``diff``, ``score``, ``badge``, ``rules``, ``explain``,
+``lsp`` and ``init``."""
 
 from __future__ import annotations
 
 import difflib
 import sys
+import tempfile
 from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
@@ -14,6 +15,18 @@ import typer
 
 from toolwise import __version__
 from toolwise.baseline import BaselineError, filter_new, read_baseline, write_baseline
+from toolwise.compare import (
+    CompareError,
+    Comparison,
+    Snapshot,
+    compare,
+    export_ref,
+    read_report,
+    render_github_comparison,
+    render_json_comparison,
+    repo_root,
+)
+from toolwise.compare import render_text as render_comparison_text
 from toolwise.config import Config, ConfigError, load_config
 from toolwise.engine import CheckResult, check_server
 from toolwise.loaders import LoadError, load_json, load_static
@@ -24,7 +37,7 @@ from toolwise.loaders.live import (
     load_live,
     parse_headers,
 )
-from toolwise.loaders.static import split_target
+from toolwise.loaders.static import resolve_target, split_target
 from toolwise.loaders.typescript import is_typescript_target
 from toolwise.model import ServerModel, Severity
 from toolwise.report import render_badge, render_github, render_json, render_sarif, render_text
@@ -90,6 +103,12 @@ ConfigOpt = Annotated[
 ]
 SelectOpt = Annotated[list[str] | None, typer.Option(help="Only these rule ids or prefixes.")]
 IgnoreOpt = Annotated[list[str] | None, typer.Option(help="Skip these rule ids or prefixes.")]
+FailOnRegressionOpt = Annotated[
+    bool,
+    typer.Option(
+        "--fail-on-regression", help="Exit 1 when the score drops or a new error appears."
+    ),
+]
 
 
 def _version(value: bool) -> None:
@@ -150,17 +169,44 @@ def check(
     import_app: ImportOpt = False,
     timeout: TimeoutOpt = DEFAULT_TIMEOUT,
     config_path: ConfigOpt = None,
+    base: Annotated[
+        str | None,
+        typer.Option(
+            "--base",
+            help="Compare with the same target at this git ref (or a saved JSON report).",
+        ),
+    ] = None,
+    fail_on_regression: FailOnRegressionOpt = False,
 ) -> None:
     """Check a server's tools and print findings and a score."""
     config = _config(
         config_path, select=select, ignore=ignore, min_score=min_score, fail_on=fail_on
     )
+    if fail_on_regression and base is None:
+        typer.echo("--fail-on-regression needs --base (or use `toolwise diff`).", err=True)
+        raise typer.Exit(EXIT_USAGE)
+    if base is not None:
+        _check_base_usage(
+            stdio,
+            url,
+            from_json,
+            import_app,
+            output_format,
+            baseline,
+            fix or diff or fix_unsafe or llm_rewrite or write_baseline_to is not None,
+        )
 
     def load() -> tuple[ServerModel, bool]:
         return _load(target, config, stdio, url, header, from_json, import_app, timeout)
 
     server, editable = load()
     result = check_server(server, config)
+
+    if base is not None:
+        before = _base_snapshot(target or config.target or "", base, config)
+        comparison = compare(before, Snapshot.from_result(result))
+        typer.echo(COMPARISON_RENDERERS[output_format](comparison))
+        raise typer.Exit(_comparison_exit(comparison, fail_on_regression, config, result))
 
     if write_baseline_to is not None:
         count = write_baseline(result, write_baseline_to)
@@ -194,6 +240,28 @@ def check(
 
     typer.echo(RENDERERS[output_format](result))
     raise typer.Exit(EXIT_FINDINGS if result.failed(config.fail_on, config.min_score) else EXIT_OK)
+
+
+@app.command("diff")
+def diff_reports(
+    old: Annotated[Path, typer.Argument(help="JSON report of the base (toolwise check -f json).")],
+    new: Annotated[Path, typer.Argument(help="JSON report to compare with it.")],
+    output_format: Annotated[
+        OutputFormat, typer.Option("--format", "-f", help="Output format (no sarif).")
+    ] = OutputFormat.text,
+    fail_on_regression: FailOnRegressionOpt = False,
+) -> None:
+    """Compare two saved JSON reports: score change per tool, new and fixed findings."""
+    if output_format == OutputFormat.sarif:
+        typer.echo("diff prints text, json or github, not sarif.", err=True)
+        raise typer.Exit(EXIT_USAGE)
+    try:
+        comparison = compare(read_report(old), read_report(new))
+    except CompareError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(EXIT_USAGE) from exc
+    typer.echo(COMPARISON_RENDERERS[output_format](comparison))
+    raise typer.Exit(EXIT_FINDINGS if fail_on_regression and comparison.regressed else EXIT_OK)
 
 
 @app.command()
@@ -311,6 +379,94 @@ def init(
 
 
 # -- helpers ------------------------------------------------------------------------------
+
+COMPARISON_RENDERERS: dict[OutputFormat, Callable[[Comparison], str]] = {
+    OutputFormat.text: render_comparison_text,
+    OutputFormat.json: render_json_comparison,
+    OutputFormat.github: render_github_comparison,
+}
+
+
+def _check_base_usage(
+    stdio: str | None,
+    url: str | None,
+    from_json: Path | None,
+    import_app: bool,
+    output_format: OutputFormat,
+    baseline: Path | None,
+    edits: bool,
+) -> None:
+    problem = None
+    if stdio or url or from_json or import_app:
+        problem = "--base compares source targets; it cannot be used with live, JSON or --import"
+    elif output_format == OutputFormat.sarif:
+        problem = "--base prints text, json or github, not sarif"
+    elif baseline is not None or edits:
+        problem = "--base cannot be combined with --baseline, --write-baseline or fixes"
+    if problem:
+        typer.echo(problem + ".", err=True)
+        raise typer.Exit(EXIT_USAGE)
+
+
+def _comparison_exit(
+    comparison: Comparison, fail_on_regression: bool, config: Config, result: CheckResult
+) -> int:
+    """With --base, findings that were already there do not fail the run: only a regression
+    (with --fail-on-regression) or a score under --min-score does."""
+    if fail_on_regression and comparison.regressed:
+        return EXIT_FINDINGS
+    if config.min_score is not None and result.score.total < config.min_score:
+        return EXIT_FINDINGS
+    return EXIT_OK
+
+
+def _base_snapshot(target: str, ref: str, config: Config) -> Snapshot:
+    """The target as it was at ``ref``, or a saved JSON report when ``ref`` is one."""
+    as_file = Path(ref)
+    if as_file.suffix == ".json" and as_file.is_file():
+        try:
+            return read_report(as_file)
+        except CompareError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(EXIT_USAGE) from exc
+    cwd = Path.cwd().resolve()
+    spec, attr = split_target(target)
+    try:
+        if is_typescript_target(spec):
+            head_file = (cwd / spec).resolve()
+        else:
+            head_file = resolve_target(target, cwd)[0].resolve()
+        root = repo_root(head_file.parent)
+        relative = head_file.relative_to(root)
+        cwd_relative = cwd.relative_to(root) if cwd.is_relative_to(root) else relative.parent
+    except (LoadError, CompareError, ValueError) as exc:
+        typer.echo(f"error: --base needs a target inside a git repository: {exc}", err=True)
+        raise typer.Exit(EXIT_USAGE) from exc
+    with tempfile.TemporaryDirectory(prefix="toolwise-base-") as tmp:
+        folder = Path(tmp)
+        try:
+            export_ref(ref, root, folder)
+        except CompareError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(EXIT_USAGE) from exc
+        base_file = folder / relative
+        if not base_file.is_file():
+            typer.echo(
+                f"{relative.as_posix()} does not exist at {ref}; every tool is new.", err=True
+            )
+            return Snapshot.missing(target)
+        base_cwd = folder / cwd_relative
+        base_cwd.mkdir(parents=True, exist_ok=True)
+        base_target = str(base_file) + (f":{attr}" if attr else "")
+        try:
+            server = load_static(base_target, cwd=base_cwd)
+        except LoadError as exc:
+            message = str(exc).replace(str(folder), f"<{ref}>")
+            typer.echo(
+                f"Could not load the target at {ref} ({message}); every tool is new.", err=True
+            )
+            return Snapshot.missing(target)
+        return Snapshot.from_result(check_server(server, config))
 
 
 def _config(

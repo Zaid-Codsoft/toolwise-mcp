@@ -44,3 +44,28 @@
 - `score.per_resource`, `score.per_prompt` and `counts` were added in 1.0.0 (still schema
   version 1). They are empty or zero for servers without resources and prompts.
 - `internal_errors` lists rules that crashed; the other rules still ran.
+
+## Comparison report
+
+`toolwise check TARGET --base REF --format json` and `toolwise diff old.json new.json --format
+json` print a different object:
+
+```json
+{
+  "base": {"source": "server.py:mcp", "score": 82, "present": true},
+  "head": {"source": "server.py:mcp", "score": 87},
+  "delta": 5,
+  "regressed": false,
+  "changes": [{"kind": "tool", "name": "search_orders", "before": 65, "after": 90}],
+  "new_findings": [],
+  "fixed_findings": [{"rule_id": "TW201", "...": "same fields as findings above"}]
+}
+```
+
+- `changes` lists tools, resources and prompts whose score changed. `before` is `null` for an
+  item that is new, `after` is `null` for one that was removed. `kind` is `tool`, `resource` or
+  `prompt`.
+- `base.present` is `false` when the target did not exist at the base ref (its `score` is then
+  0 and does not count as a drop).
+- `regressed` is `true` when the score dropped or `new_findings` holds an error. With
+  `--fail-on-regression` that is what makes the run exit 1.

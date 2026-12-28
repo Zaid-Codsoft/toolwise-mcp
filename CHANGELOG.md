@@ -2,6 +2,21 @@
 
 ## 1.0.0
 
+Comparison, rule packs, scoreboard and registries:
+
+- Comparison mode. `toolwise check TARGET --base REF` loads the same target at a git ref and
+  prints the score change, the change per tool, resource and prompt, and the new and fixed
+  findings (text, `--format json` or `--format github`). The base is read with `git ls-tree`
+  and `git cat-file` into a temporary folder (Python and TypeScript sources and project files)
+  and loaded statically; nothing from it is checked out, imported or run. `--base` also takes a
+  saved JSON report. `toolwise diff old.json new.json` compares two saved reports.
+  `--fail-on-regression` exits 1 when the score drops or a new error appears; with `--base`,
+  findings that were already there do not fail the run. Findings are matched like baselines
+  (rule, tool and message). See [docs/ci.md](docs/ci.md#score-change-on-pull-requests).
+- The GitHub Action has a `base` input: the job summary and a notice show "Score 82 -> 87"
+  with the new and fixed findings, and a `base-score` output. A shallow checkout fetches the
+  base itself.
+
 TypeScript servers and editors:
 
 - TypeScript and JavaScript servers built with `@modelcontextprotocol/sdk` are read from source
