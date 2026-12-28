@@ -7,7 +7,7 @@
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 
-toolwise reads the tools, resources and prompts of a Model Context Protocol (MCP) server, finds the problems that make AI agents pick the wrong tool or call it wrong, fixes the safe ones for you, and gives the server a 0 to 100 score. It works on FastMCP and MCP Python SDK servers from source, and on any MCP server (TypeScript, Go, Rust, anything) over stdio or HTTP.
+toolwise reads the tools, resources and prompts of a Model Context Protocol (MCP) server, finds the problems that make AI agents pick the wrong tool or call it wrong, fixes the safe ones for you, and gives the server a 0 to 100 score. It works from source on FastMCP and MCP Python SDK servers and on TypeScript or JavaScript servers built with `@modelcontextprotocol/sdk`, and on any MCP server (Go, Rust, anything) over stdio or HTTP. A language server and a VS Code extension show the findings as you type.
 
 LLMs choose tools by reading only their names, descriptions and input schemas. A missing description, an undocumented parameter or a delete tool with no `destructiveHint` means the model guesses. toolwise catches that before you ship.
 
@@ -28,6 +28,7 @@ toolwise check server.py --fix  # fix the safe ones
 - catch hidden instructions or invisible characters in tool descriptions (tool poisoning)
 - keep tool definitions within a token budget
 - gate pull requests on MCP quality in CI with a GitHub Action, SARIF or pre-commit
+- see the problems in your editor as you type (VS Code, or any editor with LSP)
 
 ## Install
 
@@ -35,7 +36,11 @@ toolwise check server.py --fix  # fix the safe ones
 pip install toolwise-mcp            # static checks and --fix
 pip install "toolwise-mcp[live]"    # also check a running server (any language)
 pip install "toolwise-mcp[llm]"     # also draft new descriptions with --llm-rewrite
+pip install "toolwise-mcp[ts]"      # also read TypeScript / JavaScript servers from source
+pip install "toolwise-mcp[lsp]"     # also run the language server (toolwise lsp)
 ```
+
+Extras combine: `pip install "toolwise-mcp[ts,lsp]"`.
 
 From source:
 
@@ -70,6 +75,8 @@ toolwise check --stdio "node build/index.js"             # a running server, any
 toolwise check --url https://example.com/mcp --header "Authorization=env:MCP_TOKEN"
 toolwise check --from-json tools.json                    # a saved tools/list response
 toolwise check server.py --import                        # import the module (runs its code)
+toolwise check src/index.ts                              # a TypeScript server (ts extra)
+toolwise lsp                                             # language server for editors (lsp extra)
 ```
 
 Live mode only calls `initialize` and the list methods of the capabilities the server advertises: `tools/list`, `resources/list` and `resources/templates/list`, `prompts/list`. It never calls a tool, reads a resource or gets a prompt. A saved JSON file may hold `resources`, `resourceTemplates` and `prompts` lists next to `tools`. Header values given as `env:NAME` are read from the environment and masked in every message.
@@ -84,6 +91,36 @@ server.py:17:18  TW201 error    Parameter 'order_id' of tool 'delete_order' is d
 Score 48/100 for 4 tools. 5 errors, 3 warnings, 0 infos.
 Dimensions: purpose 70, parameters 40, usage 85, output 90, behavior 75, conciseness 100, safety 100
 ```
+
+## TypeScript and JavaScript servers
+
+With the `ts` extra, `toolwise check` reads servers written with `@modelcontextprotocol/sdk` from
+source, the same way it reads Python: the files are parsed (with tree-sitter), never built or run.
+The loader is picked by the file extension (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`,
+`.cjs`).
+
+```bash
+pip install "toolwise-mcp[ts]"
+toolwise check src/index.ts
+```
+
+It reads `server.registerTool(name, { title, description, inputSchema, outputSchema, annotations },
+handler)`, every overload of the older `server.tool(name, description?, paramsShape?, annotations?,
+handler)`, and `resource` / `registerResource` and `prompt` / `registerPrompt`. Parameters come
+from zod: `.describe("...")` is the description, `.optional()`, `.nullish()` and `.default(x)`
+make a parameter optional, and `z.enum([...])` / `z.literal(x)` give the allowed values. Plain
+JSON Schema objects work too. Strings can be literals, template literals, `+` concatenations,
+`[...].join(" ")` and `const` names from the same file or from another project file. Relative
+imports (`./tools/echo.js`, which is `tools/echo.ts` on disk) are followed inside the project
+(the nearest folder with `package.json`, `tsconfig.json` or `.git`), never into `node_modules`.
+
+What toolwise cannot read is never reported as missing: a parameter whose schema it cannot read
+(an ArkType or Valibot schema, a value built at run time) is left out, and a description it cannot
+read turns the description rules off for that tool. Disable a rule for one tool with a
+`// toolwise: disable=TW302` comment on the line of the tool name or the line above the call.
+
+`--fix` edits Python only. Findings in TypeScript files say `fix: none`, and `--fix` says so and
+changes nothing.
 
 ## Fixing
 
@@ -102,6 +139,21 @@ Only the tool's own function is edited, never a helper with the same name. Missi
 toolwise never invents text: parameter examples and descriptions are not generated by `--fix`.
 
 `--llm-rewrite` drafts new descriptions for TW101 to TW104 with Claude (`ANTHROPIC_API_KEY`, model from `TOOLWISE_LLM_MODEL`). It shows you exactly which tools and code will be sent and sends nothing until you confirm (or pass `--yes`). Every change is shown as a diff and written only after you confirm. It is never used unless you ask for it.
+
+## Editor support
+
+`toolwise lsp` is a language server (the `lsp` extra). It checks files that define an MCP server
+on open, save and as you type, and shows the findings as diagnostics with a link to each rule.
+Python files get quick fixes for the safe fixes and a "Fix all safe toolwise problems" action;
+every file gets "Disable TWxxx for tool 'name'", which adds the `toolwise: disable` comment.
+
+```bash
+pip install "toolwise-mcp[lsp,ts]"
+```
+
+A VS Code extension that starts it is in [editors/vscode](editors/vscode) (install it from a
+VSIX for now). Neovim, Helix, Zed and other editors only need the command `toolwise lsp`. See
+[docs/editors.md](docs/editors.md).
 
 ## Rules
 
@@ -188,7 +240,7 @@ Plugins register rules through the `toolwise.rules` entry point group. See [docs
 
 ## Tested on real servers
 
-toolwise has been run on servers from awslabs/mcp, modelcontextprotocol/servers and the fastmcp examples. Scores, findings and the false positives this fixed are in [docs/real-world-results.md](docs/real-world-results.md).
+toolwise has been run on servers from awslabs/mcp, modelcontextprotocol/servers (Python and TypeScript), the fastmcp examples and the TypeScript SDK examples. Scores, findings and the false positives this fixed are in [docs/real-world-results.md](docs/real-world-results.md).
 
 ## FAQ
 
@@ -202,10 +254,13 @@ Run `toolwise check server.py` for a FastMCP or MCP Python SDK server, or `toolw
 Say what the tool does, when to use it, and what it returns, and describe every parameter with an example. toolwise rules TW101 to TW104 and TW201 check exactly this. See [docs/rules.md](docs/rules.md) for bad and good examples.
 
 **Does toolwise run my server code?**
-No. By default it parses your code with Python's `ast` module and never imports it. `--import` and live mode are opt-in. Live mode only lists tools, resources and prompts; it never calls a tool, reads a resource or gets a prompt.
+No. By default it parses your code with Python's `ast` module (tree-sitter for TypeScript) and never imports it. The language server works the same way. `--import` and live mode are opt-in. Live mode only lists tools, resources and prompts; it never calls a tool, reads a resource or gets a prompt.
 
 **Does it work with TypeScript or other MCP SDKs?**
-Yes, through live mode (`--stdio` or `--url`) or a saved `tools/list` response (`--from-json`). Source fixes are for Python.
+Yes. TypeScript and JavaScript servers built with `@modelcontextprotocol/sdk` are read from source with `pip install "toolwise-mcp[ts]"` and `toolwise check src/index.ts`. Servers in any other language work through live mode (`--stdio` or `--url`) or a saved `tools/list` response (`--from-json`). Source fixes are for Python.
+
+**Does it work in my editor?**
+Yes: `toolwise lsp` is a language server, and [editors/vscode](editors/vscode) is a VS Code extension built on it. See [docs/editors.md](docs/editors.md).
 
 **Can it detect tool poisoning or prompt injection in tool descriptions?**
 Rule TW403 flags invisible Unicode characters and instruction-like text such as "ignore previous instructions" in descriptions, and `--fix` strips the invisible characters.

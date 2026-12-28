@@ -53,6 +53,11 @@ jobs:
         with:
           target: tests/fixtures/good_server.py
       - run: test "${{ steps.toolwise.outputs.score }}" = "100"
+      - uses: ./
+        id: toolwise_ts
+        with:
+          target: tests/fixtures/good_server.ts
+      - run: test "${{ steps.toolwise_ts.outputs.score }}" = "100"
 
   vscode-extension:
     runs-on: ubuntu-latest

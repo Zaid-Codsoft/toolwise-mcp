@@ -23,6 +23,9 @@ jobs:
 Findings show up as annotations on the pull request, the job summary shows the score, and with
 `sarif: true` they also go to the Security tab.
 
+The action installs the `ts` extra, so a TypeScript server works the same way:
+`target: src/index.ts`.
+
 ## Adopting toolwise on an existing server
 
 Record what is there today and only fail on new problems:

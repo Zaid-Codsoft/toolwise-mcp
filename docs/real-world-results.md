@@ -3,7 +3,7 @@
 We ran toolwise (static mode, default rules) on 18 open source MCP server files to find false
 positives before 1.0.0. The results below are from toolwise 1.0.0, with all 22 rules (the
 resource, prompt, output schema, error behaviour and overlap rules included). This page lists what we ran, what we fixed in toolwise because of it,
-and what the servers scored.
+and what the servers scored. TypeScript servers are in [their own section](#typescript-servers).
 
 Scores are a snapshot of each repository at the commit below. They say how clearly the tools are
 described for an LLM, not whether the server works well. Several of these servers are written with
@@ -129,6 +129,60 @@ Every new finding type was spot-checked by reading the source of at least three 
   lists (those two, billing `sp-performance` `operation` and document-loader `file_type`) were
   checked against the code that handles the values, and all matched it exactly. The fixed files
   compile.
+
+## TypeScript servers
+
+toolwise 1.0.0 also reads TypeScript and JavaScript servers from source (`pip install
+"toolwise-mcp[ts]"`). We ran it on the four TypeScript servers in modelcontextprotocol/servers
+and on the 35 example servers of the official TypeScript SDK, without building or running any
+of them.
+
+| Repository | Commit |
+| --- | --- |
+| [modelcontextprotocol/servers](https://github.com/modelcontextprotocol/servers) | `aeb33c4` |
+| [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk) (examples) | `09a097d` |
+
+```bash
+toolwise check src/everything/index.ts
+```
+
+| Server | Tools | Resources | Prompts | Score | Errors | Most common findings |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| servers sequentialthinking | 1 | 0 | 0 | 100 | 0 | none |
+| servers filesystem | 18 | 1 | 0 | 97 | 0 | TW103, TW502, TW106 |
+| servers memory | 9 | 1 | 0 | 97 | 0 | TW103, TW106 |
+| servers everything | 25 | 6 | 4 | 90 | 0 | TW103, TW104, TW106 |
+| typescript-sdk examples (31 that register tools, resources or prompts) | 59 | 10 | 4 | 37 to 100 | 29 | TW103, TW104, TW201 |
+
+The four servers in modelcontextprotocol/servers register their tools in different ways, and
+all of them load: everything calls `registerTools(server)` from `tools/index.ts`, which calls
+one `register...Tool(server)` function per file, each with `const name` and `const config`
+objects; filesystem builds its input schemas with a helper (`jsonSchema2020(Args.shape)`) and
+its parameters with another (`pathArg("The file to read")`, whose description is a template
+literal). toolwise follows the relative imports (`./tools/echo.js` is `tools/echo.ts` on
+disk), the `const` names and the small helper functions, so every parameter gets its real
+description. The 4 SDK examples that load nothing register only custom methods or a client.
+
+The 29 errors in the SDK examples are real: 28 are TW201 on parameters written as
+`z.string()` with no `.describe()`, which clients receive with no description, and one is TW101
+(gateway `uppercase` has no description at all). Schemas written with ArkType or Valibot
+(schema-validators) cannot be read statically; toolwise leaves those parameters out instead of
+reporting them as undescribed.
+
+### False positives found and fixed
+
+| Pattern in the server | Wrong result before | Fix |
+| --- | --- | --- |
+| everything `trigger-url-elicitation`: the same `registerTool(name, config, ...)` in an `if` branch for one protocol era and after it for the other | TW301 "registered 2 times" | identical registrations in one file count as one tool; two registrations with different definitions are still reported |
+| filesystem `inputSchema: jsonSchema2020(ReadTextFileArgsSchema.shape)`, where the helper returns `z.object(shape)` | no parameters read | `Schema.shape` is followed through helper arguments, as is `Schema.extend(...)`, `.partial()`, `.pick()` and `.omit()` |
+| memory `read_graph`: "Return only entities whose entityType is one of these (exact match)" | TW204 enum-in-prose | "one of these / them / those" without a list after it points back at the parameter's own values; this also applies to Python servers |
+
+Spot checks, by reading the source: every TW104 on everything (15) is a tool whose description
+says what it triggers but not what comes back; the TW502 on filesystem is the `file://{+path}`
+template, whose description gives an example URI but never names `path`; the TW106 findings on
+memory are the `create_` and `delete_` tools, whose descriptions do not say what happens when an
+entity is missing. stickynotes `remove_note` and `remove_all` have no `destructiveHint`
+(TW401), which is true in the source.
 
 ## Next
 

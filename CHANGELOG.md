@@ -2,6 +2,37 @@
 
 ## 1.0.0
 
+TypeScript servers and editors:
+
+- TypeScript and JavaScript servers built with `@modelcontextprotocol/sdk` are read from source
+  (`pip install "toolwise-mcp[ts]"`, tree-sitter). `toolwise check src/index.ts` picks the
+  loader by extension (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`). It reads
+  `server.registerTool(...)`, every `server.tool(...)` overload, `resource` /
+  `registerResource` and `prompt` / `registerPrompt`, with zod shapes (`.describe`,
+  `.optional`, `.nullish`, `.default`, `z.enum`, `z.literal`, `z.object`, `.shape`, `.extend`,
+  `.partial`, `.pick`, `.omit`) or JSON Schema. Strings may be literals, template literals,
+  `+`, `[...].join()` and `const` names, also imported from project files, and small helper
+  functions that return a zod schema are followed. Relative imports are followed inside the
+  project (package.json, tsconfig.json or .git marks its root), never into node_modules, at most
+  200 files of 1 MB each. Files are never built or run. Values toolwise cannot read are never
+  reported as missing. `// toolwise: disable=ID` works as in Python. `--fix` edits Python
+  only: findings in TypeScript files carry `fix: "none"` and `--fix` says so.
+- `toolwise lsp`: a language server over stdio (`pip install "toolwise-mcp[lsp]"`, pygls).
+  Files that define an MCP server are checked on open, save and change (debounced), with unsaved
+  editor text. Findings become diagnostics (rule id as the code, linked to its docs), also in
+  the project files the tools come from. Code actions: quick fixes for safe fixes, "Fix all safe
+  toolwise problems" (`source.fixAll.toolwise`), and "Disable ID for tool 'name'", which writes
+  the `toolwise: disable` comment. See [docs/editors.md](docs/editors.md).
+- A VS Code extension in `editors/vscode` that starts `toolwise lsp` (settings `toolwise.path`
+  and `toolwise.enable`). It is built in CI and installed from a VSIX; it is not on the
+  Marketplace yet.
+- Checked on the four TypeScript servers in modelcontextprotocol/servers and the 35 TypeScript
+  SDK examples ([results](docs/real-world-results.md#typescript-servers)). Fixed from that run:
+  the same tool registered in two exclusive branches was reported as a duplicate (TW301), and
+  schemas passed through a helper as `Schema.shape` were not read.
+- TW204 no longer reads "one of these" / "one of them" (with no list after it) as a list of
+  allowed values. Found on the memory server; applies to Python servers too.
+
 New rules (22 in all):
 
 - Resources and prompts are loaded and checked, not only tools. Static mode reads

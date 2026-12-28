@@ -5,7 +5,7 @@ branding:
   color: green
 inputs:
   target:
-    description: "Server to check: path.py[:attr] or module:attr. Empty uses [tool.toolwise] target."
+    description: "Server to check: path.py[:attr], module:attr or a TypeScript file (src/index.ts). Empty uses [tool.toolwise] target."
     default: ""
   args:
     description: "Extra arguments for `toolwise check`, for example `--min-score 80 --fail-on warning`."
@@ -35,9 +35,9 @@ runs:
         TOOLWISE_VERSION: ${{ inputs.version }}
       run: |
         if [ -n "$TOOLWISE_VERSION" ]; then
-          python -m pip install "toolwise-mcp==$TOOLWISE_VERSION"
+          python -m pip install "toolwise-mcp[ts]==$TOOLWISE_VERSION"
         else
-          python -m pip install "$GITHUB_ACTION_PATH"
+          python -m pip install "$GITHUB_ACTION_PATH[ts]"
         fi
     - name: Score
       id: score

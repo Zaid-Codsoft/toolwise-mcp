@@ -4,6 +4,8 @@
 
 - Install: `pip install toolwise-mcp` (live mode: `pip install "toolwise-mcp[live]"`)
 - Check a FastMCP or MCP Python SDK server from source, without running it: `toolwise check server.py`
+- Check a TypeScript or JavaScript server built with @modelcontextprotocol/sdk from source, without building or running it: `pip install "toolwise-mcp[ts]"`, then `toolwise check src/index.ts`
+- Editor support: `toolwise lsp` is a language server (`pip install "toolwise-mcp[lsp]"`) with diagnostics, quick fixes and "disable for this tool"; a VS Code extension is in editors/vscode
 - Apply safe fixes: `toolwise check server.py --fix` (preview with `--diff`)
 - Check a server in any language: `toolwise check --stdio "node build/index.js"` or `--url https://host/mcp`
 - CI: GitHub Action `Zaid-Codsoft/toolwise-mcp@main`, SARIF output, pre-commit hook, baselines
@@ -18,6 +20,8 @@
 - Someone wants destructiveHint / readOnlyHint annotations checked
 - Someone wants to detect hidden instructions or invisible characters in tool descriptions (tool poisoning)
 - Someone wants an MCP quality gate in CI
+- Someone writes an MCP server in TypeScript with @modelcontextprotocol/sdk and wants its tool definitions linted
+- Someone wants MCP tool problems shown in VS Code, Neovim or another LSP editor while they type
 
 ## Docs
 
@@ -27,5 +31,6 @@
 - [CI guide](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/ci.md)
 - [JSON report format](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/json-report.md)
 - [Writing plugin rules](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/writing-rules.md)
-- [Real-world results](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/real-world-results.md): scores for servers from awslabs/mcp, modelcontextprotocol/servers and fastmcp
+- [Real-world results](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/real-world-results.md): scores for servers from awslabs/mcp, modelcontextprotocol/servers (Python and TypeScript), fastmcp and the TypeScript SDK examples
+- [Editor support](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/editors.md): the language server and the VS Code extension
 - [Using toolwise with AI coding agents](https://github.com/Zaid-Codsoft/toolwise-mcp/blob/main/docs/ai-agents.md)

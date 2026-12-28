@@ -26,9 +26,13 @@ The score is only useful if a higher score really means agents pick and call too
 
 ## Later: 1.2, more servers and editors
 
-- [ ] Static source support for TypeScript MCP servers (`@modelcontextprotocol/sdk`), not only live mode
-- [ ] Language server, so problems show in VS Code and other editors as you type
-- [ ] VS Code extension built on it
+- [x] Static source support for TypeScript MCP servers (`@modelcontextprotocol/sdk`), not only live mode
+      (`pip install "toolwise-mcp[ts]"`, [results](docs/real-world-results.md#typescript-servers))
+- [x] Language server, so problems show in VS Code and other editors as you type (`toolwise lsp`,
+      [docs](docs/editors.md))
+- [x] VS Code extension built on it ([editors/vscode](editors/vscode), install from a VSIX)
+- [ ] Publish the VS Code extension to the Marketplace and Open VSX
+- [ ] `--fix` for TypeScript sources
 - [x] Enum types from prose with `--fix-unsafe` (with a preview). Parameter examples are not
       generated: toolwise does not invent text
 - [x] Config presets: `strict`, `recommended`, `minimal`
