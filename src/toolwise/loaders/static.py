@@ -99,12 +99,14 @@ def load_static(
     try:
         resolved = path.resolve()
         source = overrides[resolved] if resolved in overrides else path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise LoadError(f"Could not read {path}: {exc}") from exc
     try:
         tree = ast.parse(source, filename=str(path))
     except SyntaxError as exc:
         raise LoadError(f"Could not parse {path}: {exc.msg} (line {exc.lineno})") from exc
+    except (ValueError, RecursionError, MemoryError) as exc:  # null bytes, nested too deeply
+        raise LoadError(f"Could not parse {path}: {type(exc).__name__}") from exc
 
     server_names = _find_server_names(tree)
     if attr is not None:

@@ -155,7 +155,7 @@ class Project:
             else:
                 source = path.read_text(encoding="utf-8")
             tree = ast.parse(source, filename=str(path))
-        except (OSError, SyntaxError, UnicodeDecodeError):
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError, RecursionError, MemoryError):
             self._cache[path] = None
             return None
         mod = Module(path=path, tree=tree, lines=source.splitlines(), imports=_read_imports(tree))

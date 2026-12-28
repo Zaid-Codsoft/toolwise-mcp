@@ -230,3 +230,23 @@ def test_wrapped_context_params_are_skipped(tmp_path: Path, annotation: str) -> 
         encoding="utf-8",
     )
     assert load_static(str(path)).tools[0].params == []
+
+
+def test_unreadable_sources_are_load_errors(tmp_path: Path) -> None:
+    """Not UTF-8, or nested past the parser's limit: a LoadError, not a crash (the scoreboard
+    and --base read files nobody here wrote)."""
+    binary = tmp_path / "binary.py"
+    binary.write_bytes(b"\xff\xfe x = 1\n")
+    with pytest.raises(LoadError, match="Could not read"):
+        load_static(str(binary))
+    wide = tmp_path / "wide.py"
+    wide.write_text("x = " + "+".join(["1"] * 100_000) + "\n", encoding="utf-8")
+    with pytest.raises(LoadError, match=r"Could not parse|No tools found"):  # 3.10 parses it
+        load_static(str(wide))
+    server = tmp_path / "server.py"
+    server.write_text(
+        "from mcp.server.fastmcp import FastMCP\nmcp = FastMCP('x')\nimport wide, binary\n"
+        "@mcp.tool()\ndef f(a: str) -> str:\n    'Echo a.'\n    return a\n",
+        encoding="utf-8",
+    )
+    assert [t.name for t in load_static(str(server), cwd=tmp_path).tools] == ["f"]
