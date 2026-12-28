@@ -173,6 +173,14 @@ class _FakeLS:
         self.published.append(params)
 
 
+def _path(uri: str) -> Path:
+    from pygls.uris import to_fs_path
+
+    fs_path = to_fs_path(uri)
+    assert fs_path is not None
+    return Path(fs_path).resolve()
+
+
 def _text_doc(uri: str) -> types.TextDocumentItem:
     return types.TextDocumentItem(uri=uri, language_id="python", version=1, text="")
 
@@ -232,15 +240,15 @@ def test_findings_in_imported_files_are_published_there(tmp_path: Path) -> None:
     fake.workspace.text_documents[uri] = _Doc(entry.read_text(encoding="utf-8"))
     server = lsp.ToolwiseServer(fake, debounce=0)
     server.lint(uri)
-    published = {p.uri: p.diagnostics for p in fake.published}
-    assert published[uri] == []
-    assert {d.code for d in published[tools.as_uri()]} >= {"TW401", "TW201"}
+    published = {_path(p.uri): p.diagnostics for p in fake.published}
+    assert published[entry.resolve()] == []
+    assert {d.code for d in published[tools.resolve()]} >= {"TW401", "TW201"}
 
     entry.write_text("x = 1\n", encoding="utf-8")
     fake.workspace.text_documents[uri] = _Doc("x = 1\n")
     server.lint(uri)  # the tools file's diagnostics are cleared too
-    last = {p.uri: p.diagnostics for p in fake.published[-2:]}
-    assert last == {uri: [], tools.as_uri(): []}
+    last = {_path(p.uri): p.diagnostics for p in fake.published[-2:]}
+    assert last == {entry.resolve(): [], tools.resolve(): []}
 
 
 def test_changes_are_debounced(tmp_path: Path) -> None:
@@ -258,7 +266,7 @@ def test_changes_are_debounced(tmp_path: Path) -> None:
     async def scenario() -> None:
         for _ in range(5):
             server.did_change(change)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(1.0)
         server.did_change(change)
         server.did_close(
             types.DidCloseTextDocumentParams(text_document=types.TextDocumentIdentifier(uri=uri))

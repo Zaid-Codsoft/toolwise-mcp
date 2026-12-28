@@ -87,7 +87,7 @@ def _parser_for(suffix: str) -> Parser:
         import tree_sitter_javascript
         import tree_sitter_typescript
         from tree_sitter import Language, Parser
-    except ImportError as exc:  # pragma: no cover - depends on the environment
+    except ImportError as exc:
         raise LoadError(INSTALL_HINT) from exc
     if suffix in {".ts", ".mts", ".cts"}:
         language = Language(tree_sitter_typescript.language_typescript())
@@ -1127,7 +1127,8 @@ class _Reader:
             if rest and self.ev.string(rest[0], scope) is not None:
                 description = self.ev.string(rest[0], scope)
                 rest = rest[1:]
-            elif rest and _string_like(rest[0]):
+            elif rest and not self._readable_object(rest[0], scope):
+                # a description built at run time, or a value from outside the project
                 unknown_description = True
                 rest = rest[1:]
             if rest:
@@ -1158,6 +1159,11 @@ class _Reader:
             origin="static",
             registered_by="call",
             output_schema=output_schema,
+        )
+
+    def _readable_object(self, node: Node, scope: Scope) -> bool:
+        return self.ev.deref(node, scope)[0].type == "object" or (
+            self.ev.shape(node, scope) is not None
         )
 
     def _looks_like_annotations(self, node: Node, scope: Scope) -> bool:
@@ -1228,6 +1234,9 @@ class _Reader:
             if rest and self.ev.string(rest[0], scope) is not None:
                 description = self.ev.string(rest[0], scope)
                 rest = rest[1:]
+            elif rest and not self._readable_object(rest[0], scope):
+                unknown = True
+                rest = rest[1:]
             if rest:
                 arguments = self.params(self.ev.shape(rest[0], scope))
         suppressed = _suppressions(reg)
@@ -1252,10 +1261,6 @@ def _key_node(value: Node) -> Node:
         if key is not None:
             return key
     return value
-
-
-def _string_like(node: Node) -> bool:
-    return node.type in {"string", "template_string", "binary_expression"}
 
 
 def load_typescript(

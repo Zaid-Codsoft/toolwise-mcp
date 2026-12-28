@@ -444,3 +444,146 @@ server.registerTool("z", {
     assert params["g"].description == "G"
     assert params["h"].annotation == "z.array()"
     assert params["i"].enum == [3]
+
+
+def test_re_exports_namespaces_and_index_files(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "server.mts": HEADER
+            + 'import * as text from "./text/index.mjs";\n'
+            + 'import { Shape as S, NAME } from "./barrel";\n'
+            + 'import Default from "./default.mjs";\n'
+            + "server.tool(NAME, text.DESC, S, async () => ({}));\n"
+            + "server.tool('other', text.MORE, async () => ({}));\n",
+            "text/index.mts": 'export { DESC } from "./desc.mjs";\nexport * from "./more.mjs";\n',
+            "text/desc.mts": 'export const DESC = "Described in another file.";\n',
+            "text/more.mts": 'export const MORE = "More text.";\n',
+            "barrel/index.ts": 'import { NAME } from "./name";\nexport { NAME };\n'
+            'export * from "./shape";\n',
+            "barrel/name.ts": 'export const NAME = "named_tool";\n',
+            "barrel/shape.ts": 'import { z } from "zod";\n'
+            'export const Shape = { q: z.string().describe("Query") };\n',
+            "default.mts": "export default 1;\n",
+        },
+    )
+    server = load_static(str(tmp_path / "server.mts"), cwd=tmp_path)
+    tools = {t.name: t for t in server.tools}
+    assert tools["named_tool"].description == "Described in another file."
+    assert tools["named_tool"].params[0].description == "Query"
+    assert tools["other"].description == "More text."
+
+
+def test_const_object_members_and_shadowing(tmp_path: Path) -> None:
+    tools = _load(
+        tmp_path,
+        """
+const TEXT = { short: "Short text.", nested: { deep: "Deep text." } };
+const label = "outer";
+server.tool("member", TEXT.short, async () => ({}));
+server.tool("deep", TEXT.nested.deep, async () => ({}));
+function add(server: McpServer, label: string) {
+  server.tool("shadowed", label, async () => ({}));
+}
+const inner = () => {
+  const label = "Inner label text.";
+  server.tool("inner", label, async () => ({}));
+};
+server.tool("numeric", "Answer " + 42, async () => ({}));
+""",
+    )
+    assert tools["member"].description == "Short text."
+    assert tools["deep"].description == "Deep text."
+    assert tools["shadowed"].description == "..."  # a parameter: unknown, not missing
+    assert "TW101" in tools["shadowed"].suppressed
+    assert tools["inner"].description == "Inner label text."
+    assert tools["numeric"].description == "Answer 42"
+
+
+def test_json_schema_literals(tmp_path: Path) -> None:
+    tools = _load(
+        tmp_path,
+        """
+const LIMIT = -5;
+server.registerTool("j", {
+  description: "JSON schema literals.",
+  inputSchema: zodToJsonSchemaLike({
+    type: "object",
+    properties: {
+      n: { type: "integer", description: `Count`, minimum: LIMIT, maximum: 1e3, default: null },
+      flag: { type: "boolean", description: DYNAMIC_TEXT },
+      hex: { anyOf: [{ type: "string" }], default: 0x10 },
+      junk: 5,
+    },
+    required: ["n", 7],
+  }),
+}, async () => ({}));
+""",
+    )
+    params = {p.name: p for p in tools["j"].params}
+    assert params["n"].required and params["n"].description == "Count"
+    assert params["flag"].description == "..."
+    assert params["hex"].has_type
+    assert "junk" not in params
+
+
+def test_prompt_and_resource_edge_cases(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "server.ts": HEADER
+            + """
+server.prompt("bare", () => ({ messages: [] }));
+server.prompt("shaped", { topic: z.string() }, () => ({ messages: [] }));
+server.registerPrompt("dyn", { description: makeText() }, () => ({ messages: [] }));
+server.resource("short", "a://b");
+server.registerResource("dyn_res", URI_FROM_ENV, { description: makeText() }, async () => ({}));
+""",
+        },
+    )
+    server = load_typescript(str(tmp_path / "server.ts"), cwd=tmp_path)
+    prompts = {p.name: p for p in server.prompts}
+    assert prompts["bare"].description is None
+    assert [a.name for a in prompts["shaped"].arguments] == ["topic"]
+    assert "TW511" in prompts["dyn"].suppressed
+    resources = {r.name: r for r in server.resources}
+    assert "short" not in resources  # no handler: not a registration
+    assert resources["dyn_res"].uri == "<unknown uri: dyn_res>"
+    assert "TW501" in resources["dyn_res"].suppressed
+
+
+def test_files_that_are_not_read(tmp_path: Path) -> None:
+    from toolwise.loaders import typescript
+
+    _write(
+        tmp_path,
+        {
+            "server.ts": HEADER
+            + 'import "./big.js";\nimport "./missing.js";\nimport "pkg";\n'
+            + 'import "./dir";\n'
+            + "server.tool('t', 'A tool.', async () => ({}));\n",
+            "big.ts": "// " + "x" * 100 + "\n",
+            "dir/index.ts": 'import { McpServer } from "@modelcontextprotocol/sdk";\n'
+            "server.tool('from_index', 'From the index file.', async () => ({}));\n",
+        },
+    )
+    old = typescript.MAX_FILE_BYTES
+    typescript.MAX_FILE_BYTES = 50
+    try:
+        with pytest.raises(LoadError, match="Could not read"):
+            load_typescript(str(tmp_path / "big.ts"), cwd=tmp_path)
+    finally:
+        typescript.MAX_FILE_BYTES = old
+    server = load_typescript(str(tmp_path / "server.ts"), cwd=tmp_path)
+    assert sorted(t.name for t in server.tools) == ["from_index", "t"]
+
+
+def test_install_hint_when_tree_sitter_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    _write(tmp_path, {"server.ts": HEADER})
+    monkeypatch.setitem(sys.modules, "tree_sitter_typescript", None)
+    with pytest.raises(LoadError, match=r"toolwise-mcp\[ts\]"):
+        load_typescript(str(tmp_path / "server.ts"), cwd=tmp_path)
