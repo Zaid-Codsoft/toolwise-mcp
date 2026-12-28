@@ -18,7 +18,13 @@ from toolwise import rules as registry
 from toolwise.cli import EXIT_FINDINGS, EXIT_OK, app
 
 EXAMPLE_SRC = Path(__file__).parents[1] / "examples" / "toolwise-plugin-example" / "src"
-PLUGIN_MODULES = ("toolwise_plugin_example", "crashing_plugin", "broken_plugin")
+PLUGIN_MODULES = (
+    "toolwise_plugin_example",
+    "crashing_plugin",
+    "broken_plugin",
+    "junk_plugin",
+    "dimension_plugin",
+)
 runner = CliRunner()
 
 SERVER = '''
@@ -49,6 +55,28 @@ def always_crashes(tool, ctx):
     yield
 """
 
+JUNK = """
+from toolwise.model import Severity
+from toolwise.rules import tool_rule
+
+
+@tool_rule(id="ZZ002", name="yields-junk", category="description",
+           severity=Severity.ERROR, summary="Yields a string.")
+def yields_junk(tool, ctx):
+    yield "not a finding"
+"""
+
+BAD_DIMENSION = """
+from toolwise.model import Severity
+from toolwise.rules import tool_rule
+
+
+@tool_rule(id="ZZ003", name="bad-dimension", category="description",
+           severity=Severity.ERROR, summary="Unknown dimension.", dimension="speed")
+def bad_dimension(tool, ctx):
+    yield from ()
+"""
+
 Install = Callable[..., None]
 
 
@@ -63,6 +91,8 @@ def install_plugins(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator
             del sys.modules[name]
     (tmp_path / "crashing_plugin.py").write_text(CRASHING, encoding="utf-8")
     (tmp_path / "broken_plugin.py").write_text("raise ImportError('missing dep')\n")
+    (tmp_path / "junk_plugin.py").write_text(JUNK, encoding="utf-8")
+    (tmp_path / "dimension_plugin.py").write_text(BAD_DIMENSION, encoding="utf-8")
     monkeypatch.syspath_prepend(str(EXAMPLE_SRC))
     monkeypatch.syspath_prepend(str(tmp_path))
     original = importlib.metadata.entry_points
@@ -172,3 +202,43 @@ def test_plugin_that_fails_to_import_is_logged(
     data = json.loads(result.output)
     assert data["internal_errors"] == []
     assert any(f["rule_id"] == "EX001" for f in data["findings"])
+
+
+def test_plugin_rule_that_yields_junk_is_an_internal_error(
+    install_plugins: Install, server: str
+) -> None:
+    install_plugins("junk_plugin", "toolwise_plugin_example.rules")
+    result = runner.invoke(app, ["check", server, "--format", "json"])
+    data = json.loads(result.output)
+    assert data["internal_errors"] == [
+        "ZZ002 (yields-junk) crashed: TypeError('yielded str, not a Finding')"
+    ]
+    assert any(f["rule_id"] == "EX001" for f in data["findings"])
+    assert result.exit_code == EXIT_FINDINGS
+
+
+def test_plugin_rule_with_unknown_dimension_is_not_loaded(
+    install_plugins: Install, caplog: pytest.LogCaptureFixture
+) -> None:
+    install_plugins("dimension_plugin")
+    with caplog.at_level(logging.ERROR, logger="toolwise.rules"):
+        result = runner.invoke(app, ["rules"])
+    assert "unknown dimension 'speed'" in caplog.text
+    assert "ZZ003" not in result.output
+
+
+def test_crashing_plugin_rule_fails_a_base_comparison(
+    install_plugins: Install, server: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    folder = Path(server).parent
+    for args in (["init", "-q"], ["add", "server.py"], ["commit", "-qm", "a"]):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=folder, check=True
+        )
+    monkeypatch.chdir(folder)
+    install_plugins("crashing_plugin")
+    result = runner.invoke(app, ["check", "server.py", "--base", "HEAD"])
+    assert "internal error: ZZ001 (always-crashes) crashed" in result.output
+    assert result.exit_code == EXIT_FINDINGS

@@ -38,7 +38,11 @@ def check_server(server: ServerModel, config: Config | None = None) -> CheckResu
     for rule in rules:
         ctx = Context(rule=rule, options=config.options_for(rule.id))
         try:
-            findings.extend(_run(rule, server, ctx))
+            found = _run(rule, server, ctx)
+            junk = next((f for f in found if not isinstance(f, Finding)), None)
+            if junk is not None:  # a plugin rule that yields something else
+                raise TypeError(f"yielded {type(junk).__name__}, not a Finding")
+            findings.extend(found)
         except Exception as exc:  # one broken rule must not stop the others (NFR-8)
             log.exception("Rule %s crashed", rule.id)
             errors.append(f"{rule.id} ({rule.name}) crashed: {exc!r}")

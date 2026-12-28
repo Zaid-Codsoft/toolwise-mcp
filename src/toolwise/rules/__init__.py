@@ -16,6 +16,7 @@ from toolwise.model import (
     SourceLocation,
     ToolDef,
 )
+from toolwise.score import DIMENSIONS
 
 ToolCheck = Callable[[ToolDef, "Context"], Iterator[Finding]]
 ServerCheck = Callable[[ServerModel, "Context"], Iterator[Finding]]
@@ -89,6 +90,8 @@ def _register(
     def decorator(func: Callable[..., Iterator[Finding]]) -> Callable[..., Iterator[Finding]]:
         if id in REGISTRY:
             raise ValueError(f"Duplicate rule id {id}")
+        if dimension not in DIMENSIONS:  # the score would drop with no dimension to show it
+            raise ValueError(f"Rule {id} has unknown dimension {dimension!r}")
         module = getattr(func, "__module__", "") or ""
         plugin = None if module == "toolwise" or module.startswith("toolwise.") else module
         REGISTRY[id] = Rule(

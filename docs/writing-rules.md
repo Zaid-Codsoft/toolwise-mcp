@@ -49,7 +49,8 @@ def no_internal_urls(tool, ctx):
   `ctx.finding(..., prompt=prompt)`.
 - **Score**: findings cost points like built-in ones (25 per error, 10 per warning, 3 per
   info) and count against the `dimension` you give: `purpose`, `parameters`, `usage`,
-  `output`, `behavior`, `conciseness` or `safety`.
+  `output`, `behavior`, `conciseness` or `safety`. Any other dimension is an error, like a
+  taken id.
 - **Options**: `ctx.options` holds the rule's table from the config, plus `severity` when the
   user changed it:
 
