@@ -344,3 +344,88 @@ def test_read_report_errors(tmp_path: Path) -> None:
     listed.write_text("[]")
     with pytest.raises(CompareError, match="not a toolwise JSON report"):
         read_report(listed)
+
+
+def test_bad_ref_is_a_usage_error(repo: Path) -> None:
+    for ref, message in (
+        ("nosuch", "Unknown git ref or not a commit: nosuch"),
+        ("HEAD:server.py", "Unknown git ref or not a commit"),
+        ("--output=x", "Not a git ref"),
+        ("-x", "Not a git ref"),
+    ):
+        result = runner.invoke(app, ["check", "server.py", f"--base={ref}"])
+        assert result.exit_code == EXIT_USAGE, result.output
+        assert message in result.output
+    assert not (repo / "x").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the commit itself needs a POSIX file system")
+def test_export_ref_keeps_files_inside_dest(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    real_joinpath = Path.joinpath
+
+    def windows_like(self: Path, *parts: str) -> Path:  # "..\\x.py" as Windows reads it
+        return real_joinpath(self, *(p for part in parts for p in part.split("\\")))
+
+    commit(repo, {"a\\..\\..\\escaped.py": "x = 1\n"}, "backslash name")
+    monkeypatch.setattr(Path, "joinpath", windows_like)
+    export_ref("HEAD", repo, out)
+    monkeypatch.undo()
+    assert not (tmp_path / "escaped.py").exists()
+    assert (out / "server.py").is_file()
+
+
+def test_export_ref_skips_names_the_file_system_refuses(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    real = Path.write_bytes
+
+    def refuse(self: Path, data: bytes) -> int:
+        if self.name == "pyproject.toml":
+            raise OSError("reserved name")
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", refuse)
+    assert export_ref("HEAD", repo, out) == 1
+    assert (out / "server.py").is_file()
+
+
+def test_export_ref_with_a_missing_blob(repo: Path, tmp_path: Path) -> None:
+    sha = git(repo, "rev-parse", "HEAD:server.py")
+    obj = repo / ".git" / "objects" / sha[:2] / sha[2:]
+    obj.chmod(0o644)
+    obj.unlink()
+    with pytest.raises(CompareError, match="not in the git object store"):
+        export_ref("HEAD", repo, tmp_path)
+
+
+def test_reports_with_wrong_types_are_refused_or_cleaned(tmp_path: Path) -> None:
+    path = tmp_path / "r.json"
+    for report in (
+        {"score": {"total": True}, "findings": []},
+        {"score": {"total": 5, "per_tool": {"a": "x"}}, "findings": []},
+        {"score": {"total": 5, "per_prompt": [1]}, "findings": []},
+    ):
+        path.write_text(json.dumps(report))
+        with pytest.raises(CompareError, match="not a toolwise JSON report"):
+            read_report(path)
+    path.write_bytes(b"\xff\xfe")
+    with pytest.raises(CompareError, match="not valid JSON"):
+        read_report(path)
+
+    base = Snapshot("s", 5, {}, [])
+    odd = [
+        {"rule_id": "TW1", "message": "a", "severity": "error", "location": "server.py"},
+        {"rule_id": "TW2", "message": "b", "location": {"file": "s.py", "line": "1::error ::x"}},
+    ]
+    path.write_text(json.dumps({"score": {"total": 5}, "findings": odd}))
+    result = compare(base, read_report(path))
+    assert "<server>" in render_text(result)
+    github = render_github_comparison(result)
+    assert "::error title=TW1::a" in github
+    assert "::notice file=s.py,title=TW2::b" in github

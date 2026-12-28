@@ -223,6 +223,8 @@ def check(
         before = _base_snapshot(target or config.target or "", base, config)
         comparison = compare(before, Snapshot.from_result(result))
         typer.echo(COMPARISON_RENDERERS[output_format](comparison))
+        for err in result.internal_errors:  # a crashed rule hides findings: say so
+            typer.echo(f"internal error: {err}", err=True)
         raise typer.Exit(_comparison_exit(comparison, fail_on_regression, config, result))
 
     if write_baseline_to is not None:
@@ -436,8 +438,10 @@ def _comparison_exit(
     comparison: Comparison, fail_on_regression: bool, config: Config, result: CheckResult
 ) -> int:
     """With --base, findings that were already there do not fail the run: only a regression
-    (with --fail-on-regression) or a score under --min-score does."""
+    (with --fail-on-regression), a crashed rule or a score under --min-score does."""
     if fail_on_regression and comparison.regressed:
+        return EXIT_FINDINGS
+    if result.internal_errors:
         return EXIT_FINDINGS
     if config.min_score is not None and result.score.total < config.min_score:
         return EXIT_FINDINGS
@@ -490,7 +494,10 @@ def _base_snapshot(target: str, ref: str, config: Config) -> Snapshot:
                 f"Could not load the target at {ref} ({message}); every tool is new.", err=True
             )
             return Snapshot.missing(target)
-        return Snapshot.from_result(check_server(server, config))
+        base_result = check_server(server, config)
+        for err in base_result.internal_errors:
+            typer.echo(f"internal error at {ref}: {err}", err=True)
+        return Snapshot.from_result(base_result)
 
 
 def _registry_url(name_or_url: str, header: list[str] | None, timeout: float) -> str:

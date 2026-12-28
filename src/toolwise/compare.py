@@ -12,6 +12,7 @@ finding that only moved to another line is neither new nor fixed.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections import Counter
 from dataclasses import dataclass, field
@@ -59,15 +60,21 @@ class Snapshot:
             raise CompareError(f"{where} is not a toolwise JSON report (no 'score' object)")
         score = data["score"]
         findings = data.get("findings", [])
-        if not isinstance(findings, list) or not isinstance(score.get("total"), int):
+        if not isinstance(findings, list) or not _is_int(score.get("total")):
             raise CompareError(f"{where} is not a toolwise JSON report")
+        per_item: dict[str, dict[str, int]] = {}
+        for key in ("per_tool", "per_resource", "per_prompt"):
+            scores = score.get(key) or {}
+            if not isinstance(scores, dict) or not all(_is_int(v) for v in scores.values()):
+                raise CompareError(f"{where} is not a toolwise JSON report ({key})")
+            per_item[key] = {str(k): v for k, v in scores.items()}
         return cls(
             source=str(data.get("source", "")),
             total=score["total"],
-            per_tool=dict(score.get("per_tool") or {}),
-            per_resource=dict(score.get("per_resource") or {}),
-            per_prompt=dict(score.get("per_prompt") or {}),
-            findings=[f for f in findings if isinstance(f, dict)],
+            per_tool=per_item["per_tool"],
+            per_resource=per_item["per_resource"],
+            per_prompt=per_item["per_prompt"],
+            findings=[_clean_finding(f) for f in findings if isinstance(f, dict)],
         )
 
     @classmethod
@@ -79,12 +86,26 @@ class Snapshot:
         return cls(source=source, total=0, per_tool={}, findings=[], empty=True)
 
 
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _clean_finding(finding: dict[str, Any]) -> dict[str, Any]:
+    """A finding whose location is a dict with an int line and column (or none), so the
+    renderers can trust it. Reports passed to ``diff`` or ``--base`` can come from anywhere."""
+    location = finding.get("location")
+    if not isinstance(location, dict):
+        return {**finding, "location": {}}
+    location = {k: v for k, v in location.items() if k not in ("line", "column") or _is_int(v)}
+    return {**finding, "location": location}
+
+
 def read_report(path: Path) -> Snapshot:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise CompareError(f"Could not read {path}: {exc}") from exc
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:  # JSONDecodeError, or a file that is not UTF-8
         raise CompareError(f"{path} is not valid JSON: {exc}") from exc
     return Snapshot.from_report(data, str(path))
 
@@ -299,8 +320,13 @@ def export_ref(ref: str, root: Path, dest: Path) -> int:
     or run. Returns the number of files written."""
     if ref.startswith("-"):
         raise CompareError(f"Not a git ref: {ref}")
-    commit = _git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], root).decode().strip()
+    try:
+        found = _git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], root)
+    except CompareError as exc:
+        raise CompareError(f"Unknown git ref or not a commit: {ref}") from exc
+    commit = found.decode().strip()
     listing = _git(["ls-tree", "-r", "-z", "-l", "--full-tree", commit], root)
+    inside = Path(os.path.abspath(dest))
     wanted: list[tuple[str, PurePosixPath]] = []
     total = 0
     for entry in listing.split(b"\0"):
@@ -317,6 +343,9 @@ def export_ref(ref: str, root: Path, dest: Path) -> int:
             continue
         if path.is_absolute() or ".." in path.parts:
             continue
+        # A name git allows can still leave dest on Windows ("..\\x.py", "C:x.py").
+        if not Path(os.path.abspath(dest.joinpath(*path.parts))).is_relative_to(inside):
+            continue
         length = int(size) if size.isdigit() else 0
         if length > MAX_BASE_FILE_BYTES:
             continue
@@ -326,15 +355,22 @@ def export_ref(ref: str, root: Path, dest: Path) -> int:
             raise CompareError(f"{ref} has too many source files to compare")
     if not wanted:
         return 0
+    written = len(wanted)
     blobs = _git(["cat-file", "--batch"], root, input="".join(f"{s}\n" for s, _ in wanted).encode())
     offset = 0
     for _, path in wanted:
         header_end = blobs.index(b"\n", offset)
-        length = int(blobs[offset:header_end].split()[2])
+        header = blobs[offset:header_end].split()
+        if len(header) != 3 or not header[2].isdigit():  # "<sha> missing", e.g. a partial clone
+            raise CompareError(f"{path} is not in the git object store at {ref}")
+        length = int(header[2])
         start = header_end + 1
         content = blobs[start : start + length]
         offset = start + length + 1  # the blob is followed by a newline
         target = dest.joinpath(*path.parts)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-    return len(wanted)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        except OSError:  # a name this file system cannot hold (case clash, reserved name)
+            written -= 1
+    return written
