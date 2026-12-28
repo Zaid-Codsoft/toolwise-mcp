@@ -42,6 +42,29 @@ Comparison, rule packs, scoreboard and registries:
 - [docs/registries.md](docs/registries.md): how a registry or marketplace can run toolwise on
   submissions in CI with the Action and the JSON report.
 
+Fixes found in review of the above:
+
+- The Action's `base` input is refused when it starts with `-`; before, a value like
+  `--upload-pack=...` reached `git fetch` as an option and could run a command.
+- `--base` with an unknown ref says "Unknown git ref or not a commit" instead of a bare git
+  error. Base files whose names would leave the temporary folder on Windows (`..\x.py`,
+  `C:x.py`) are skipped, as are names the file system refuses; a blob missing from a partial
+  clone is a clear error instead of a crash.
+- With `--base`, a crashed rule is printed as an internal error and fails the run, as it does
+  without `--base`.
+- `toolwise diff` and `--base REPORT.json` refuse reports with non-integer scores or that are
+  not UTF-8, and no longer crash on a finding whose `location` is not an object; a non-integer
+  line or column is dropped instead of being written into a GitHub annotation.
+- A plugin rule that yields something other than a finding is an internal error instead of
+  a crash, and a plugin rule with an unknown `dimension` is refused when the plugin loads.
+- `--registry`: commands printed for an entry are shell-quoted and control characters are
+  removed from what the entry gives, since anyone can publish an entry; a repository subfolder
+  with `..` is not offered. A malformed URL, a dropped connection, a response that is not UTF-8
+  or JSON nested too deeply is a registry error (exit 3) instead of a crash.
+- A target file that is not UTF-8, or nested too deeply for Python's parser, is a load error
+  (exit 3) instead of a crash; an imported module like that is skipped, so one such file can
+  no longer stop a whole scoreboard run.
+
 TypeScript servers and editors:
 
 - TypeScript and JavaScript servers built with `@modelcontextprotocol/sdk` are read from source
