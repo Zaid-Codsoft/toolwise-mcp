@@ -467,7 +467,8 @@ class Evaluator:
         parts: list[str] = []
         for child in node.children:
             if child.type == "string_fragment":
-                parts.append(mod.text(child))
+                # line breaks in a template literal are always \n, also in a CRLF file
+                parts.append(mod.text(child).replace("\r\n", "\n").replace("\r", "\n"))
             elif child.type == "escape_sequence":
                 parts.append(_unescape(mod.text(child)))
             elif child.type == "template_substitution":

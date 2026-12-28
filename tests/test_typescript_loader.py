@@ -413,6 +413,18 @@ server.tool("t4", "\\u0041\\x42\\u{43}", async () => ({}));
     assert tools["t4"].description == "ABC"
 
 
+def test_crlf_template_literal(tmp_path: Path) -> None:
+    _write(tmp_path, {})
+    path = tmp_path / "server.ts"
+    path.write_bytes(
+        (HEADER + "server.tool('t', `Line one.\nLine two.`, async () => ({}));\n")
+        .replace("\n", "\r\n")
+        .encode()
+    )
+    server = load_typescript(str(path), cwd=tmp_path)
+    assert server.tools[0].description == "Line one.\nLine two."
+
+
 def test_zod_variants(tmp_path: Path) -> None:
     tools = _load(
         tmp_path,
