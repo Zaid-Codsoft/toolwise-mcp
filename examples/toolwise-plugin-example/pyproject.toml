@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "toolwise-plugin-example"
+version = "0.1.0"
+description = "Example rule pack for toolwise: two rules with the EX prefix."
+requires-python = ">=3.10"
+license = "Apache-2.0"
+dependencies = ["toolwise-mcp>=1.0.0"]
+
+# This is what makes toolwise find the rules: the module is imported when toolwise starts,
+# and importing it registers the rules.
+[project.entry-points."toolwise.rules"]
+example = "toolwise_plugin_example.rules"
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/toolwise_plugin_example"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

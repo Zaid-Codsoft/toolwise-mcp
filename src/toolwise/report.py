@@ -8,7 +8,7 @@ from typing import Any
 from toolwise import __version__
 from toolwise.engine import CheckResult
 from toolwise.model import Finding, Severity
-from toolwise.rules import all_rules
+from toolwise.rules import Rule, all_rules
 
 JSON_SCHEMA_VERSION = 1
 
@@ -75,6 +75,21 @@ SARIF_LEVEL = {Severity.ERROR: "error", Severity.WARNING: "warning", Severity.IN
 REPO_URL = "https://github.com/Zaid-Codsoft/toolwise-mcp"
 
 
+def _sarif_rule(rule: Rule) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": rule.id,
+        "name": rule.name,
+        "shortDescription": {"text": rule.summary},
+        "defaultConfiguration": {"level": SARIF_LEVEL[rule.severity]},
+        "properties": {"category": rule.category, "dimension": rule.dimension},
+    }
+    if rule.plugin is None:  # plugin rules are documented by their plugin, not here
+        entry["helpUri"] = f"{REPO_URL}/blob/main/docs/rules.md#{rule.id.lower()}"
+    else:
+        entry["properties"]["plugin"] = rule.plugin
+    return entry
+
+
 def render_sarif(result: CheckResult) -> str:
     """SARIF 2.1.0, as GitHub code scanning reads it."""
     rules = all_rules()
@@ -83,17 +98,7 @@ def render_sarif(result: CheckResult) -> str:
         "name": "toolwise",
         "version": __version__,
         "informationUri": REPO_URL,
-        "rules": [
-            {
-                "id": r.id,
-                "name": r.name,
-                "shortDescription": {"text": r.summary},
-                "helpUri": f"{REPO_URL}/blob/main/docs/rules.md#{r.id.lower()}",
-                "defaultConfiguration": {"level": SARIF_LEVEL[r.severity]},
-                "properties": {"category": r.category, "dimension": r.dimension},
-            }
-            for r in rules
-        ],
+        "rules": [_sarif_rule(r) for r in rules],
     }
     results = []
     for f in result.findings:

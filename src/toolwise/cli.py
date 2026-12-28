@@ -308,7 +308,10 @@ def badge(
 def list_rules() -> None:
     """List every rule with its id, severity and whether it can be fixed."""
     for rule in all_rules():
-        typer.echo(f"{rule.id}  {rule.name:<28} {rule.severity.value:<8} fix: {rule.fixable}")
+        line = f"{rule.id}  {rule.name:<28} {rule.severity.value:<8} fix: {rule.fixable}"
+        if rule.plugin:
+            line += f"  (plugin {rule.plugin})"
+        typer.echo(line)
 
 
 @app.command()
@@ -322,7 +325,10 @@ def explain(rule_id: Annotated[str, typer.Argument(help="Rule id, e.g. TW201.")]
     typer.echo(f"{rule.id} {rule.name} ({rule.category}, default {rule.severity.value})")
     typer.echo(rule.summary)
     typer.echo(f"Score dimension: {rule.dimension}. Fix: {rule.fixable}")
-    typer.echo(f"Docs: {DOCS_URL}#{rule.id.lower()}")
+    if rule.plugin:
+        typer.echo(f"From the plugin module {rule.plugin}.")
+    else:
+        typer.echo(f"Docs: {DOCS_URL}#{rule.id.lower()}")
 
 
 @app.command()

@@ -17,7 +17,14 @@ token-budget = 8000                     # TW304
 [tool.toolwise.severity]                # change the severity of single rules
 TW103 = "warning"
 TW402 = "error"
+
+[tool.toolwise.rule-options.EX002]      # options for one rule, read by plugin rules
+max-tools = 30
 ```
+
+`rule-options` passes any table to the rule with that id as `ctx.options` (see
+[writing-rules.md](writing-rules.md)). Built-in rules use `description-length` and
+`token-budget` instead.
 
 ## Presets
 

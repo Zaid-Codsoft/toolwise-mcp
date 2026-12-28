@@ -43,6 +43,9 @@ class Config(BaseModel):
     """Per-rule severity overrides, e.g. ``severity = { TW302 = "info" }``."""
     description_length: dict[str, int] = Field(default_factory=dict, alias="description-length")
     token_budget: int | None = Field(default=None, alias="token-budget", gt=0)
+    rule_options: dict[str, dict[str, Any]] = Field(default_factory=dict, alias="rule-options")
+    """Options for any rule by id, e.g. ``[tool.toolwise.rule-options.EX002]``. Plugin rules read
+    them from ``ctx.options``."""
 
     @field_validator("select", "ignore")
     @classmethod
@@ -71,7 +74,7 @@ class Config(BaseModel):
         return selected and not ignored
 
     def options_for(self, rule_id: str) -> dict[str, Any]:
-        options: dict[str, Any] = {}
+        options: dict[str, Any] = dict(self.rule_options.get(rule_id, {}))
         if rule_id == "TW102":
             options.update(self.description_length)
         if rule_id == "TW304" and self.token_budget is not None:

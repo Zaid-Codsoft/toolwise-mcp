@@ -264,7 +264,7 @@ def test_rule_case(rule: str, tools: list[ToolDef], expected: bool) -> None:
 def test_every_rule_has_three_failing_and_three_passing_cases() -> None:
     from toolwise.rules import all_rules
 
-    for rule in all_rules():
+    for rule in [r for r in all_rules() if r.plugin is None]:
         hits = [c for c in CASES if c[0] == rule.id]
         assert sum(1 for c in hits if c[2]) >= 3, rule.id
         assert sum(1 for c in hits if not c[2]) >= 3, rule.id

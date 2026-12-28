@@ -35,6 +35,8 @@ class Rule:
     check: Callable[..., Iterator[Finding]]
     dimension: str = "purpose"
     """Score dimension this rule counts against (see toolwise.score.DIMENSIONS)."""
+    plugin: str | None = None
+    """Module of a plugin rule (from a ``toolwise.rules`` entry point); None for built-in rules."""
 
 
 @dataclass(frozen=True)
@@ -87,7 +89,11 @@ def _register(
     def decorator(func: Callable[..., Iterator[Finding]]) -> Callable[..., Iterator[Finding]]:
         if id in REGISTRY:
             raise ValueError(f"Duplicate rule id {id}")
-        REGISTRY[id] = Rule(id, name, category, severity, summary, fixable, scope, func, dimension)
+        module = getattr(func, "__module__", "") or ""
+        plugin = None if module == "toolwise" or module.startswith("toolwise.") else module
+        REGISTRY[id] = Rule(
+            id, name, category, severity, summary, fixable, scope, func, dimension, plugin
+        )
         return func
 
     return decorator

@@ -23,6 +23,11 @@ jobs:
       - run: mypy
       - name: Rule docs are up to date
         run: python -m toolwise.docs_gen --check
+      - name: The example rule pack installs, loads and passes its tests
+        run: |
+          pip install "./examples/toolwise-plugin-example[test]"
+          toolwise rules | grep "EX001 .*(plugin toolwise_plugin_example.rules)"
+          pytest examples/toolwise-plugin-example
       - name: toolwise checks its own clean fixtures
         run: |
           toolwise check tests/fixtures/good_server.py

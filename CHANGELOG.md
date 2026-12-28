@@ -16,6 +16,14 @@ Comparison, rule packs, scoreboard and registries:
 - The GitHub Action has a `base` input: the job summary and a notice show "Score 82 -> 87"
   with the new and fixed findings, and a `base-score` output. A shallow checkout fetches the
   base itself.
+- Rule packs. `examples/toolwise-plugin-example` is an installable package with the
+  `toolwise.rules` entry point, two rules (EX001 placeholder-in-description, EX002
+  too-many-tools) and tests; CI installs it and checks that its rules load. `toolwise rules`
+  and `toolwise explain` mark plugin rules with their module, SARIF gives them a `plugin`
+  property instead of a link to docs/rules.md, and `docs_gen` leaves installed plugins out.
+  New config table `rule-options` passes options to any rule by id (`ctx.options`).
+  [docs/writing-rules.md](docs/writing-rules.md) covers ids, scopes, scoring, options, what
+  users see and how to test a pack.
 
 TypeScript servers and editors:
 

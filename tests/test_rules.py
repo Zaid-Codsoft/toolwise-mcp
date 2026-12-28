@@ -112,7 +112,7 @@ def test_crashing_rule_does_not_stop_others(monkeypatch) -> None:  # type: ignor
 
 
 def test_every_rule_has_metadata() -> None:
-    rules = all_rules()
+    rules = [r for r in all_rules() if r.plugin is None]
     assert [r.id for r in rules] == [
         "TW101",
         "TW102",
