@@ -24,6 +24,16 @@ Comparison, rule packs, scoreboard and registries:
   New config table `rule-options` passes options to any rule by id (`ctx.options`).
   [docs/writing-rules.md](docs/writing-rules.md) covers ids, scopes, scoring, options, what
   users see and how to test a pack.
+- `toolwise check --registry NAME_OR_URL` reads a server's entry from the official MCP Registry
+  (`GET /v0.1/servers/{name}/versions/latest`, or any URL that returns an entry;
+  `TOOLWISE_REGISTRY_URL` points it at a subregistry). An https `streamable-http` remote is
+  checked in live mode with the same safety as `--url` (list methods only); remotes that need
+  a header are checked once `--header` gives it. Otherwise toolwise prints how to check the
+  server, from its repository (static) or its npm, PyPI or OCI package (`--stdio`), and exits
+  3. The tests use responses written from the API documentation, because the registry could
+  not be reached from the build environment.
+- [docs/registries.md](docs/registries.md): how a registry or marketplace can run toolwise on
+  submissions in CI with the Action and the JSON report.
 
 TypeScript servers and editors:
 

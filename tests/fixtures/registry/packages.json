@@ -1,0 +1,45 @@
+{
+  "server": {
+    "name": "io.github.example/notes",
+    "description": "Keep notes in a local folder.",
+    "version": "0.4.1",
+    "repository": {
+      "url": "https://github.com/example/mcp-servers",
+      "source": "github",
+      "subfolder": "src/notes"
+    },
+    "packages": [
+      {
+        "registryType": "npm",
+        "identifier": "@example/notes-mcp",
+        "version": "0.4.1",
+        "transport": {"type": "stdio"}
+      },
+      {
+        "registryType": "pypi",
+        "identifier": "notes-mcp",
+        "version": "0.4.1",
+        "transport": {"type": "stdio"}
+      },
+      {
+        "registryType": "oci",
+        "identifier": "docker.io/example/notes-mcp:0.4.1",
+        "transport": {"type": "stdio"}
+      },
+      {
+        "registryType": "nuget",
+        "identifier": "Example.Notes",
+        "version": "0.4.1",
+        "transport": {"type": "stdio"}
+      },
+      {
+        "registryType": "npm",
+        "identifier": "@example/notes-http",
+        "transport": {"type": "streamable-http", "url": "http://localhost:3000/mcp"}
+      }
+    ]
+  },
+  "_meta": {
+    "io.modelcontextprotocol.registry/official": {"status": "deprecated", "isLatest": true}
+  }
+}

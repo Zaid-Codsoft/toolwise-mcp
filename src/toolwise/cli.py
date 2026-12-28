@@ -103,6 +103,13 @@ ConfigOpt = Annotated[
 ]
 SelectOpt = Annotated[list[str] | None, typer.Option(help="Only these rule ids or prefixes.")]
 IgnoreOpt = Annotated[list[str] | None, typer.Option(help="Skip these rule ids or prefixes.")]
+RegistryOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--registry",
+        help="Look the server up in the MCP Registry (name like io.github.owner/server, or URL).",
+    ),
+]
 FailOnRegressionOpt = Annotated[
     bool,
     typer.Option(
@@ -169,6 +176,7 @@ def check(
     import_app: ImportOpt = False,
     timeout: TimeoutOpt = DEFAULT_TIMEOUT,
     config_path: ConfigOpt = None,
+    registry: RegistryOpt = None,
     base: Annotated[
         str | None,
         typer.Option(
@@ -190,11 +198,20 @@ def check(
             stdio,
             url,
             from_json,
+            registry,
             import_app,
             output_format,
             baseline,
             fix or diff or fix_unsafe or llm_rewrite or write_baseline_to is not None,
         )
+    if registry is not None:
+        if stdio or url or from_json or target:
+            typer.echo(
+                "--registry cannot be combined with a target, --stdio, --url or --from-json.",
+                err=True,
+            )
+            raise typer.Exit(EXIT_USAGE)
+        url = _registry_url(registry, header, timeout)
 
     def load() -> tuple[ServerModel, bool]:
         return _load(target, config, stdio, url, header, from_json, import_app, timeout)
@@ -397,13 +414,14 @@ def _check_base_usage(
     stdio: str | None,
     url: str | None,
     from_json: Path | None,
+    registry: str | None,
     import_app: bool,
     output_format: OutputFormat,
     baseline: Path | None,
     edits: bool,
 ) -> None:
     problem = None
-    if stdio or url or from_json or import_app:
+    if stdio or url or from_json or registry or import_app:
         problem = "--base compares source targets; it cannot be used with live, JSON or --import"
     elif output_format == OutputFormat.sarif:
         problem = "--base prints text, json or github, not sarif"
@@ -473,6 +491,23 @@ def _base_snapshot(target: str, ref: str, config: Config) -> Snapshot:
             )
             return Snapshot.missing(target)
         return Snapshot.from_result(check_server(server, config))
+
+
+def _registry_url(name_or_url: str, header: list[str] | None, timeout: float) -> str:
+    """The URL to check in live mode, or exit after printing how to check the entry."""
+    from toolwise.registry import RegistryError, explain, lookup
+
+    try:
+        entry = lookup(name_or_url, timeout)
+    except RegistryError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(EXIT_LOAD) from exc
+    remote = entry.checkable_remote()
+    if remote is not None and (header or not remote.required_headers):
+        typer.echo(f"{entry.name}: checking its remote {remote.url} in live mode.", err=True)
+        return remote.url
+    typer.echo(explain(entry))
+    raise typer.Exit(EXIT_LOAD)
 
 
 def _config(

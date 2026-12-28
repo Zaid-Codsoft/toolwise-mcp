@@ -1,0 +1,23 @@
+{
+  "server": {
+    "name": "com.example/crm",
+    "description": "Read and update CRM contacts.",
+    "version": "2.0.0",
+    "remotes": [
+      {
+        "type": "streamable-http",
+        "url": "https://{tenant}.crm.example.com/mcp",
+        "variables": {"tenant": {"description": "Your tenant id", "isRequired": true}}
+      },
+      {
+        "type": "streamable-http",
+        "url": "https://mcp.crm.example.com/mcp",
+        "headers": [
+          {"name": "Authorization", "description": "Bearer token", "isRequired": true,
+           "isSecret": true}
+        ]
+      }
+    ]
+  },
+  "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}}
+}

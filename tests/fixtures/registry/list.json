@@ -1,0 +1,14 @@
+{
+  "servers": [
+    {
+      "server": {
+        "name": "io.example/weather",
+        "description": "Forecasts and alerts for any city.",
+        "version": "1.2.0",
+        "remotes": [{"type": "streamable-http", "url": "https://weather.example.com/mcp"}]
+      },
+      "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}}
+    }
+  ],
+  "metadata": {"count": 1}
+}
