@@ -344,6 +344,27 @@ def test_tool_object_lists_registered_in_a_loop(tmp_path: Path) -> None:
     assert _names(root / "app/server.py", root) == ["a", "b", "c"]
 
 
+def test_loop_over_a_list_filled_with_append(tmp_path: Path) -> None:
+    # awslabs iot-sitewise: `chosen = []`, then append() in a loop, then register each one
+    root = _write(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/__init__.py": "",
+            "app/server.py": SDK + "from mcp.server.fastmcp.tools import Tool\n"
+            "def a(x: int) -> int:\n    return x\n"
+            "a_tool = Tool.from_function(a)\nall_tools = [a_tool]\nmcp = FastMCP('a')\n"
+            "def run() -> None:\n"
+            "    chosen = []\n"
+            "    for t in all_tools:\n"
+            "        chosen.append(t)\n"
+            "    for tool in chosen:\n"
+            "        mcp.add_tool(tool.fn, tool.name)\n",
+        },
+    )
+    assert _names(root / "app/server.py", root) == ["a"]
+
+
 def test_registration_kwargs_use_the_registering_module_constants(tmp_path: Path) -> None:
     root = _write(
         tmp_path,

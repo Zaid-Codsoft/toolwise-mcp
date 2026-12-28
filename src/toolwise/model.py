@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
@@ -21,7 +22,9 @@ class Severity(str, Enum):
         return {"error": 0, "warning": 1, "info": 2}[self.value]
 
 
-FixKind = Literal["safe", "llm", "none"]
+FixKind = Literal["safe", "unsafe", "llm", "none"]
+"""``unsafe`` fixes change a type (for example ``str`` to ``Literal[...]``) and only run with
+``--fix-unsafe``."""
 
 
 class SourceLocation(BaseModel):
@@ -88,11 +91,55 @@ class ToolDef(BaseModel):
     output_schema: dict[str, Any] | None = None
 
 
+class ResourceDef(BaseModel):
+    """One resource or resource template as an MCP client would see it."""
+
+    uri: str
+    """The URI, or the URI template (``weather://{city}/today``) of a template."""
+    name: str
+    description: str | None = None
+    title: str | None = None
+    mime_type: str | None = None
+    template: bool = False
+    params: list[ParamDef] = Field(default_factory=list)
+    """Parameters of the function behind a template (static mode)."""
+    suppressed: frozenset[str] = frozenset()
+    location: SourceLocation = Field(default_factory=SourceLocation)
+    origin: Literal["static", "live"] = "static"
+    function_name: str | None = None
+
+    @property
+    def template_variables(self) -> list[str]:
+        """Variable names in the URI template, in order: ``{city}``, ``{+path}``, ``{?q,n}``."""
+        names: list[str] = []
+        for group in re.findall(r"\{([^}]*)\}", self.uri):
+            for raw in group.lstrip("+#./;?&=,!@|").split(","):
+                name = raw.strip().rstrip("*").split(":", 1)[0]
+                if name and name not in names:
+                    names.append(name)
+        return names
+
+
+class PromptDef(BaseModel):
+    """One prompt as an MCP client would see it."""
+
+    name: str
+    description: str | None = None
+    title: str | None = None
+    arguments: list[ParamDef] = Field(default_factory=list)
+    suppressed: frozenset[str] = frozenset()
+    location: SourceLocation = Field(default_factory=SourceLocation)
+    origin: Literal["static", "live"] = "static"
+    function_name: str | None = None
+
+
 class ServerModel(BaseModel):
     """Everything toolwise knows about one server."""
 
     source: str
     tools: list[ToolDef] = Field(default_factory=list)
+    resources: list[ResourceDef] = Field(default_factory=list)
+    prompts: list[PromptDef] = Field(default_factory=list)
 
 
 class Finding(BaseModel):
@@ -107,3 +154,7 @@ class Finding(BaseModel):
     tool: str | None = None
     location: SourceLocation = Field(default_factory=SourceLocation)
     fix: FixKind = "none"
+    resource: str | None = None
+    """URI of the resource or template the finding is about (TW5xx)."""
+    prompt: str | None = None
+    """Name of the prompt the finding is about (TW5xx)."""

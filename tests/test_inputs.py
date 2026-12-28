@@ -98,6 +98,18 @@ def test_live_stdio_server(fixtures: Path) -> None:
     assert ("TW401", "delete_note") in rules
     assert ("TW101", "delete_note") in rules
     assert not any(tool == "list_notes" for _, tool in rules)
+    # resources/list, resources/templates/list and prompts/list, never read or get
+    assert [(r.uri, r.template) for r in server.resources] == [
+        ("notes://all", False),
+        ("notes://{note_id}", True),
+    ]
+    assert [(p.name, [a.name for a in p.arguments]) for p in server.prompts] == [
+        ("summarize_notes", ["tag"])
+    ]
+    pointers = {(f.rule_id, f.location.json_pointer) for f in check_server(server).findings}
+    assert ("TW501", "/resources/0") in pointers
+    assert ("TW502", "/resourceTemplates/0") in pointers
+    assert ("TW512", "/prompts/0/arguments/0") in pointers
 
 
 @needs_mcp
@@ -125,6 +137,8 @@ def test_import_mode_merges_source_locations(fixtures: Path) -> None:
     assert delete.name == "delete_note"
     assert delete.location.file is not None and delete.location.line == 17
     assert delete.input_schema is not None
+    assert {r.uri for r in server.resources} == {"notes://all", "notes://{note_id}"}
+    assert [p.name for p in server.prompts] == ["summarize_notes"]
 
 
 @pytest.fixture
@@ -168,7 +182,8 @@ def test_live_http_server(http_server: str, monkeypatch: pytest.MonkeyPatch) -> 
         ],
     )
     report = json.loads(result.output)
-    assert {f["tool"] for f in report["findings"]} == {"delete_note"}
+    assert {f["tool"] for f in report["findings"] if f["tool"]} == {"delete_note"}
+    assert report["counts"] == {"tools": 2, "resources": 2, "prompts": 1}
     assert "abc123" not in result.output
 
 
@@ -188,3 +203,64 @@ def test_split_command_on_windows_drops_quotes() -> None:
         "--flag",
     ]
     assert split_command("node 'build/index.js'", windows=False) == ["node", "build/index.js"]
+
+
+class _Page:
+    def __init__(self, items: list[object], cursor: str | None, field: str) -> None:
+        setattr(self, field, items)
+        self.next_cursor = cursor
+
+
+class _Item:
+    def __init__(self, data: dict[str, object]) -> None:
+        self.data = data
+
+    def model_dump(self, **_: object) -> dict[str, object]:
+        return self.data
+
+
+class _Session:
+    """Fake client session: two pages of tools, no resources or prompts capability."""
+
+    def __init__(self, capabilities: object) -> None:
+        self.calls: list[str] = []
+        self.capabilities = capabilities
+
+    async def initialize(self) -> object:
+        return type("Init", (), {"capabilities": self.capabilities})()
+
+    async def list_tools(self, params: object = None) -> _Page:
+        self.calls.append("tools")
+        if params is None:
+            return _Page([_Item({"name": "a"})], "next", "tools")
+        return _Page([_Item({"name": "b"})], None, "tools")
+
+    async def list_resources(self, params: object = None) -> _Page:
+        self.calls.append("resources")
+        return _Page([_Item({"uri": "x://1", "name": "one"})], None, "resources")
+
+    async def list_resource_templates(self, params: object = None) -> _Page:
+        self.calls.append("templates")
+        return _Page([_Item({"uriTemplate": "x://{id}", "name": "t"})], None, "resource_templates")
+
+    async def list_prompts(self, params: object = None) -> _Page:
+        self.calls.append("prompts")
+        return _Page([], None, "prompts")
+
+
+@needs_mcp
+def test_live_lists_only_advertised_capabilities() -> None:
+    import anyio
+
+    from toolwise.loaders.live import _collect
+
+    bare = _Session(type("Caps", (), {"resources": None, "prompts": None})())
+    listed = anyio.run(_collect, bare)
+    assert [t["name"] for t in listed["tools"]] == ["a", "b"]
+    assert bare.calls == ["tools", "tools"]
+    assert listed["resources"] == listed["prompts"] == []
+
+    full = _Session(type("Caps", (), {"resources": object(), "prompts": object()})())
+    listed = anyio.run(_collect, full)
+    assert full.calls == ["tools", "tools", "resources", "templates", "prompts"]
+    assert listed["resourceTemplates"] == [{"uriTemplate": "x://{id}", "name": "t"}]

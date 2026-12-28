@@ -1,8 +1,15 @@
-"""Safe, mechanical fixes written back into Python source with libcst.
+"""Mechanical fixes written back into Python source with libcst.
 
-Only metadata changes: parameter descriptions, annotations on the ``@tool`` decorator and
-invisible characters in strings. Function names, parameter names, types and logic are never
-changed (SRS 8.1). Every edited file must still parse, or the edit is rolled back.
+Safe fixes (``--fix``) change only metadata: parameter descriptions, annotations on the
+``@tool`` decorator and invisible characters in strings. Function names, parameter names,
+types and logic are never changed (SRS 8.1).
+
+Unsafe fixes (``--fix-unsafe`` only) may change a type: TW204 turns ``status: str`` into
+``status: Literal["open", "shipped"]`` when the description lists the values exactly. That
+changes which values the server accepts, so it is never part of ``--fix``. Nothing is ever
+invented: parameter examples and descriptions are not generated.
+
+Every edited file must still parse, or the edit is rolled back.
 """
 
 from __future__ import annotations
@@ -22,6 +29,7 @@ from libcst.metadata import MetadataWrapper, PositionProvider
 from toolwise.engine import CheckResult
 from toolwise.model import Finding, ToolDef
 from toolwise.rules.hints import INVISIBLE_CHARS
+from toolwise.rules.schema import enum_values_from_prose
 
 HINT_RULES = {"TW401": "destructiveHint"}
 
@@ -33,9 +41,10 @@ class ToolEdits:
     describe: dict[str, str] = field(default_factory=dict)  # param name -> description
     hints: dict[str, bool] = field(default_factory=dict)  # annotation key -> value
     strip_invisible: bool = False
+    literal: dict[str, list[str]] = field(default_factory=dict)  # param name -> values (TW204)
 
     def empty(self) -> bool:
-        return not (self.describe or self.hints or self.strip_invisible)
+        return not (self.describe or self.hints or self.strip_invisible or self.literal)
 
 
 @dataclass
@@ -66,8 +75,12 @@ class FileFix:
         )
 
 
-def plan_fixes(result: CheckResult, root: Path | None = None) -> list[FileFix]:
-    """Build the fixed source of every file that has safe findings. Writes nothing."""
+def plan_fixes(
+    result: CheckResult, root: Path | None = None, *, unsafe: bool = False
+) -> list[FileFix]:
+    """Build the fixed source of every file that has safe findings (and unsafe ones too
+    when ``unsafe`` is set). Writes nothing."""
+    allowed = {"safe", "unsafe"} if unsafe else {"safe"}
     root = root or Path.cwd()
     # keyed by the line of the ``def`` keyword, so a method or helper that happens to share
     # a tool's name is never touched
@@ -75,8 +88,9 @@ def plan_fixes(result: CheckResult, root: Path | None = None) -> list[FileFix]:
     findings_by_file: dict[Path, list[Finding]] = defaultdict(list)
     skipped: dict[Path, list[tuple[Finding, str]]] = defaultdict(list)
 
+    literal_findings: dict[tuple[Path, int, str], Finding] = {}
     for finding in result.findings:
-        if finding.fix != "safe":
+        if finding.fix not in allowed:
             continue
         tool = _tool_for(finding, result.server.tools)
         if tool is None or tool.origin != "static" or tool.location.file is None:
@@ -109,6 +123,17 @@ def plan_fixes(result: CheckResult, root: Path | None = None) -> list[FileFix]:
             edits.hints[HINT_RULES[finding.rule_id]] = True
         elif finding.rule_id == "TW403":
             edits.strip_invisible = True
+        elif finding.rule_id == "TW204":
+            param = next((p for p in tool.params if p.location == finding.location), None)
+            values = (
+                enum_values_from_prose(param.description or param.doc_description or "")
+                if param is not None
+                else None
+            )
+            if param is None or values is None:
+                continue
+            edits.literal[param.name] = values
+            literal_findings[(path, tool.location.line, param.name)] = finding
         else:
             continue
         findings_by_file[path].append(finding)
@@ -116,8 +141,15 @@ def plan_fixes(result: CheckResult, root: Path | None = None) -> list[FileFix]:
     fixes: list[FileFix] = []
     for path, per_tool in edits_by_file.items():
         original = path.read_text(encoding="utf-8")
-        fixed = _apply(original, {k: v for k, v in per_tool.items() if not v.empty()})
-        fix = FileFix(path, original, fixed, findings_by_file[path], skipped[path])
+        refused: list[tuple[int, str, str]] = []
+        fixed = _apply(original, {k: v for k, v in per_tool.items() if not v.empty()}, refused)
+        applied = list(findings_by_file[path])
+        for line, name, reason in refused:
+            refused_finding = literal_findings.get((path, line, name))
+            if refused_finding is not None and refused_finding in applied:
+                applied.remove(refused_finding)
+                skipped[path].append((refused_finding, reason))
+        fix = FileFix(path, original, fixed, applied, skipped[path])
         try:
             ast.parse(fixed)
         except SyntaxError as exc:  # roll back: never write a file that does not parse
@@ -153,17 +185,23 @@ def _tool_for(finding: Finding, tools: list[ToolDef]) -> ToolDef | None:
     return None
 
 
-def _apply(source: str, edits: dict[int, ToolEdits]) -> str:
+def _apply(
+    source: str, edits: dict[int, ToolEdits], refused: list[tuple[int, str, str]] | None = None
+) -> str:
     wrapper = MetadataWrapper(cst.parse_module(source))
     transformer = _ToolTransformer(edits)
     module = wrapper.visit(transformer)
-    if transformer.needs_annotated or transformer.needs_field:
+    if refused is not None:
+        refused.extend(transformer.refused)
+    if transformer.needs_annotated or transformer.needs_field or transformer.needs_literal:
         imported = _imported_names(source)
         context = CodemodContext()
         if transformer.needs_annotated and "Annotated" not in imported:
             AddImportsVisitor.add_needed_import(context, "typing", "Annotated")
         if transformer.needs_field and "Field" not in imported:
             AddImportsVisitor.add_needed_import(context, "pydantic", "Field")
+        if transformer.needs_literal and "Literal" not in imported:
+            AddImportsVisitor.add_needed_import(context, "typing", "Literal")
         module = AddImportsVisitor(context).transform_module(module)
     return module.code
 
@@ -235,6 +273,8 @@ class _ToolTransformer(cst.CSTTransformer):
         self.edits = edits
         self.needs_annotated = False
         self.needs_field = False
+        self.needs_literal = False
+        self.refused: list[tuple[int, str, str]] = []  # (def line, param, reason)
 
     def leave_FunctionDef(
         self, original_node: cst.FunctionDef, updated_node: cst.FunctionDef
@@ -243,6 +283,10 @@ class _ToolTransformer(cst.CSTTransformer):
         edits = self.edits.get(def_line)
         if edits is None:
             return updated_node
+        if edits.literal:
+            updated_node = updated_node.with_changes(
+                params=self._literal_params(updated_node.params, edits.literal, def_line)
+            )
         if edits.describe:
             updated_node = updated_node.with_changes(
                 params=self._describe_params(updated_node.params, edits.describe)
@@ -254,6 +298,34 @@ class _ToolTransformer(cst.CSTTransformer):
         if edits.strip_invisible:
             updated_node = _strip_metadata_strings(updated_node)
         return updated_node
+
+    # -- Literal types from prose (TW204, unsafe) -------------------------------------------
+
+    def _literal_params(
+        self, params: cst.Parameters, literal: dict[str, list[str]], def_line: int
+    ) -> cst.Parameters:
+        def fix(p: cst.Param) -> cst.Param:
+            values = literal.get(p.name.value)
+            if values is None or p.annotation is None:
+                return p
+            default = p.default
+            if isinstance(default, cst.SimpleString) and default.evaluated_value not in values:
+                self.refused.append(
+                    (def_line, p.name.value, "default value is not one of the listed values")
+                )
+                return p
+            new = _replace_str(p.annotation.annotation, _literal_of(values))
+            if new is None:
+                self.refused.append((def_line, p.name.value, "type is not a plain str"))
+                return p
+            self.needs_literal = True
+            return p.with_changes(annotation=p.annotation.with_changes(annotation=new))
+
+        return params.with_changes(
+            params=[fix(p) for p in params.params],
+            kwonly_params=[fix(p) for p in params.kwonly_params],
+            posonly_params=[fix(p) for p in params.posonly_params],
+        )
 
     # -- parameter descriptions (TW201) ---------------------------------------------------
 
@@ -319,6 +391,50 @@ class _ToolTransformer(cst.CSTTransformer):
             )
         args.append(_annotations_arg(hints))
         return decorator.with_changes(decorator=target.with_changes(args=args))
+
+
+def _literal_of(values: list[str]) -> cst.Subscript:
+    elements = [
+        cst.SubscriptElement(
+            slice=cst.Index(value=python_string(v)),
+            comma=cst.MaybeSentinel.DEFAULT
+            if i == len(values) - 1
+            else cst.Comma(whitespace_after=cst.SimpleWhitespace(" ")),
+        )
+        for i, v in enumerate(values)
+    ]
+    return cst.Subscript(value=cst.Name("Literal"), slice=elements)
+
+
+def _is_str(node: cst.BaseExpression) -> bool:
+    return isinstance(node, cst.Name) and node.value == "str"
+
+
+def _replace_str(node: cst.BaseExpression, literal: cst.Subscript) -> cst.BaseExpression | None:
+    """``str`` -> ``Literal[...]``, also as ``str | None``, ``Optional[str]`` or the first
+    element of ``Annotated[...]``. None for any other type."""
+    if _is_str(node):
+        return literal
+    if isinstance(node, cst.BinaryOperation) and isinstance(node.operator, cst.BitOr):
+        if _is_str(node.left) and _name_of(node.right) == "None":
+            return node.with_changes(left=literal)
+        return None
+    if isinstance(node, cst.Subscript) and node.slice:
+        first = node.slice[0]
+        if not isinstance(first.slice, cst.Index):
+            return None
+        name = _name_of(node.value)
+        if name == "Optional" and len(node.slice) == 1 and _is_str(first.slice.value):
+            return node.with_changes(
+                slice=[first.with_changes(slice=first.slice.with_changes(value=literal))]
+            )
+        if name == "Annotated":
+            inner = _replace_str(first.slice.value, literal)
+            if inner is None:
+                return None
+            new_first = first.with_changes(slice=first.slice.with_changes(value=inner))
+            return node.with_changes(slice=[new_first, *node.slice[1:]])
+    return None
 
 
 def _name_of(node: cst.BaseExpression) -> str:

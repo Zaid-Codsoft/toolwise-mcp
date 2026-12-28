@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from toolwise.model import Severity
 
@@ -20,9 +20,20 @@ class ConfigError(Exception):
     """The configuration file is invalid."""
 
 
+Preset = Literal["strict", "recommended", "minimal"]
+
+# strict: fail on warnings, need a score of 85, and treat these rules as warnings
+STRICT_MIN_SCORE = 85
+STRICT_WARNINGS = ("TW103", "TW104", "TW402")
+# minimal: rules that are errors by default, plus these
+MINIMAL_EXTRA = frozenset({"TW401", "TW403"})
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
+    preset: Preset = "recommended"
+    """Starting point the other settings refine. ``recommended`` is the default behaviour."""
     target: str | None = None
     select: list[str] = Field(default_factory=list)
     ignore: list[str] = Field(default_factory=list)
@@ -38,7 +49,23 @@ class Config(BaseModel):
     def _upper(cls, value: list[str]) -> list[str]:
         return [v.strip().upper() for v in value if v.strip()]
 
+    @model_validator(mode="after")
+    def _apply_preset(self) -> Config:
+        """Fill in what the preset sets, unless the file sets it itself."""
+        if self.preset == "strict":
+            if "fail_on" not in self.model_fields_set:
+                self.fail_on = Severity.WARNING
+            if "min_score" not in self.model_fields_set:
+                self.min_score = STRICT_MIN_SCORE
+            self.severity = {
+                **{rule: Severity.WARNING for rule in STRICT_WARNINGS},
+                **self.severity,
+            }
+        return self
+
     def is_enabled(self, rule_id: str) -> bool:
+        if self.preset == "minimal" and not self.select and not _minimal_rule(rule_id):
+            return False
         selected = not self.select or any(rule_id.startswith(p) for p in self.select)
         ignored = any(rule_id.startswith(p) for p in self.ignore)
         return selected and not ignored
@@ -52,6 +79,16 @@ class Config(BaseModel):
         if rule_id in self.severity:
             options["severity"] = self.severity[rule_id]
         return options
+
+
+def _minimal_rule(rule_id: str) -> bool:
+    """In the minimal preset: rules that are errors by default, plus TW401 and TW403."""
+    from toolwise.rules import REGISTRY, all_rules
+
+    if not REGISTRY:
+        all_rules()
+    rule = REGISTRY.get(rule_id)
+    return rule_id in MINIMAL_EXTRA or (rule is not None and rule.severity == Severity.ERROR)
 
 
 def load_config(explicit: Path | None = None, start: Path | None = None) -> Config:

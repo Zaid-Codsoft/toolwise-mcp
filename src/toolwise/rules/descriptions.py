@@ -114,3 +114,153 @@ def missing_return_description(tool: ToolDef, ctx: Context) -> Iterator[Finding]
         tool=tool,
         fix="llm",
     )
+
+
+# Return types FastMCP cannot turn into a useful outputSchema: the client learns only that
+# "an object" or "anything" comes back.
+_LOOSE_RETURN_RE = re.compile(
+    r"^(?:typing\.|t\.)?(?:"
+    r"Any|object|dict|Dict|Mapping|"
+    r"(?:dict|Dict|Mapping)\[\s*str\s*,\s*(?:(?:typing\.|t\.)?Any|object)\s*\]"
+    r")$"
+)
+_LOOSE_LIST_RE = re.compile(r"^(?:typing\.)?(?:list|List|Sequence)(?:\[(?P<item>.+)\])?$")
+
+
+def loose_return_type(annotation: str | None) -> bool:
+    """True for a missing return annotation, ``Any``, ``object``, ``dict``, ``dict[str, Any]``,
+    and a bare ``list`` or a list of those."""
+    if annotation is None:
+        return True
+    text = annotation.strip().strip("'\"")
+    if _LOOSE_RETURN_RE.match(text):
+        return True
+    match = _LOOSE_LIST_RE.match(text)
+    if match:
+        item = match.group("item")
+        return item is None or bool(_LOOSE_RETURN_RE.match(item.strip()))
+    return False
+
+
+@tool_rule(
+    id="TW105",
+    name="untyped-return",
+    category="description",
+    severity=Severity.INFO,
+    summary=(
+        "Tool returns dict, Any or has no return annotation, so it gets no useful outputSchema. "
+        "Only checked from source; in live mode the result type is unknown."
+    ),
+    fixable="none",
+    dimension="output",
+)
+def untyped_return(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
+    if tool.origin != "static" or tool.function_name is None or tool.output_schema:
+        return
+    if not loose_return_type(tool.return_annotation):
+        return
+    shown = f"-> {tool.return_annotation}" if tool.return_annotation else "no return annotation"
+    yield ctx.finding(
+        f"Tool '{tool.name}' has {shown}, so clients get no output schema to validate or plan "
+        "with. Return a TypedDict, a Pydantic model or a dataclass (or str for plain text).",
+        tool=tool,
+    )
+
+
+# Verbs in a tool name that mean it changes something, so a failure matters to the caller.
+SIDE_EFFECT_VERBS = frozenset(
+    {
+        "create",
+        "update",
+        "delete",
+        "remove",
+        "send",
+        "write",
+        "put",
+        "post",
+        "patch",
+        "insert",
+        "upsert",
+        "upload",
+        "publish",
+        "deploy",
+        "destroy",
+        "drop",
+        "purge",
+        "revoke",
+        "terminate",
+        "cancel",
+        "pay",
+        "transfer",
+        "move",
+        "rename",
+        "submit",
+        "approve",
+        "commit",
+        "merge",
+        "push",
+        "import",
+        "associate",
+        "disassociate",
+        "link",
+        "unlink",
+        "resolve",
+        "trigger",
+        "restart",
+        "add",
+        "set",
+    }
+)
+
+_NAME_PREFIXES = frozenset({"batch", "bulk", "async", "try", "do", "tool"})
+
+# "Create a formatted timestamp range": the verb builds a value, nothing outside changes
+_PURE_RE = re.compile(
+    r"\b(formatted|calculates?|computes?|without (changing|modifying|saving|sending|writing))\b",
+    re.IGNORECASE,
+)
+
+_ERROR_RE = re.compile(
+    r"\b(errors?|fail(s|ed|ure|ures|ing)?|raises?|exceptions?|invalid|not found|"
+    r"does(n't| not) exist|already exists?|conflicts?|rejects?|rejected|unless|otherwise|"
+    r"if (the|it|a|an|no) .{0,60}\b(missing|exists?|unavailable|denied|forbidden)|"
+    r"permission|unauthori[sz]ed|retry|retries|rolls? back|rollback|"
+    r"on success|success(ful(ly)?)?|status (code|message))\b",
+    re.IGNORECASE,
+)
+
+
+@tool_rule(
+    id="TW106",
+    name="missing-error-behavior",
+    category="description",
+    severity=Severity.INFO,
+    summary=(
+        "Tool that changes something never says what happens when it fails. Only checked for "
+        "names with a write verb (create, update, delete, send, ...)."
+    ),
+    fixable="none",
+    dimension="behavior",
+)
+def missing_error_behavior(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
+    from toolwise.rules.naming import name_tokens
+
+    text = (tool.description or "").strip()
+    if not text or tool.annotations.get("readOnlyHint") is True:
+        return  # TW101 covers a missing description; read-only tools have nothing to undo
+    tokens = name_tokens(tool.name)
+    # the verb that leads the name (create_order, batch_put_values); a write word later in
+    # the name (get_transfer_job, describe_create_options) does not make the tool write
+    while tokens and tokens[0] in _NAME_PREFIXES:
+        tokens = tokens[1:]
+    verbs = tokens[:1] if tokens and tokens[0] in SIDE_EFFECT_VERBS else []
+    if not verbs:
+        return
+    if _ERROR_RE.search(f"{text} {tool.returns_description or ''}") or _PURE_RE.search(text):
+        return
+    yield ctx.finding(
+        f"Tool '{tool.name}' changes something ('{verbs[0]}') but its description never says "
+        "what happens on failure. Say what it returns or raises when, for example, the target "
+        "does not exist or the change is not allowed.",
+        tool=tool,
+    )

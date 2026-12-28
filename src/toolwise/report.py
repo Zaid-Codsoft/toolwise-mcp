@@ -25,17 +25,26 @@ def render_text(result: CheckResult) -> str:
         f"{result.count(s)} {s.value}{'s' if result.count(s) != 1 else ''}" for s in Severity
     )
     tools = len(result.server.tools)
-    lines.append(
-        f"Score {result.score.total}/100 for {tools} tool{'s' if tools != 1 else ''}. {counts}."
-    )
-    if tools and result.score.dimensions:
+    items = [_plural(tools, "tool")]
+    if result.server.resources:
+        items.append(_plural(len(result.server.resources), "resource"))
+    if result.server.prompts:
+        items.append(_plural(len(result.server.prompts), "prompt"))
+    what = items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+    lines.append(f"Score {result.score.total}/100 for {what}. {counts}.")
+    total_items = tools + len(result.server.resources) + len(result.server.prompts)
+    if total_items and result.score.dimensions:
         dims = ", ".join(f"{k} {v}" for k, v in result.score.dimensions.items())
         lines.append(f"Dimensions: {dims}")
-    if tools == 0:
+    if total_items == 0:
         lines.append(
             "No tools found. Is the target a FastMCP server with @<server>.tool functions?"
         )
     return "\n".join(lines)
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'s' if count != 1 else ''}"
 
 
 def render_json(result: CheckResult) -> str:
@@ -47,6 +56,13 @@ def render_json(result: CheckResult) -> str:
             "total": result.score.total,
             "per_tool": result.score.per_tool,
             "dimensions": result.score.dimensions,
+            "per_resource": result.score.per_resource,
+            "per_prompt": result.score.per_prompt,
+        },
+        "counts": {
+            "tools": len(result.server.tools),
+            "resources": len(result.server.resources),
+            "prompts": len(result.server.prompts),
         },
         "summary": {s.value: result.count(s) for s in Severity},
         "findings": [f.model_dump(mode="json") for f in result.findings],

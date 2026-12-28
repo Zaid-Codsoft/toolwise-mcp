@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 
 from toolwise.config import Config
-from toolwise.model import Finding, ServerModel, Severity
+from toolwise.model import Finding, PromptDef, ResourceDef, ServerModel, Severity, ToolDef
 from toolwise.rules import Context, Rule, all_rules
 from toolwise.score import Score, score_server
 
@@ -62,8 +62,15 @@ def check_server(server: ServerModel, config: Config | None = None) -> CheckResu
 def _run(rule: Rule, server: ServerModel, ctx: Context) -> list[Finding]:
     if rule.scope == "server":
         return list(rule.check(server, ctx))
+    items: list[ToolDef] | list[ResourceDef] | list[PromptDef]
+    if rule.scope == "resource":
+        items = server.resources
+    elif rule.scope == "prompt":
+        items = server.prompts
+    else:
+        items = server.tools
     out: list[Finding] = []
-    for tool in server.tools:
-        if rule.id not in tool.suppressed:
-            out.extend(rule.check(tool, ctx))
+    for item in items:
+        if rule.id not in item.suppressed:
+            out.extend(rule.check(item, ctx))
     return out

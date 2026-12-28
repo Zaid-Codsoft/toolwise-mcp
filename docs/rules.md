@@ -8,17 +8,24 @@
 | [TW102](#tw102) | description-length | warning | conciseness | llm |
 | [TW103](#tw103) | missing-usage-guidance | info | usage | llm |
 | [TW104](#tw104) | missing-return-description | warning | output | llm |
+| [TW105](#tw105) | untyped-return | info | output | none |
+| [TW106](#tw106) | missing-error-behavior | info | behavior | none |
 | [TW201](#tw201) | missing-param-description | error | parameters | safe when the docstring documents it, otherwise llm |
 | [TW202](#tw202) | required-mismatch | error | parameters | none |
 | [TW203](#tw203) | untyped-param | warning | parameters | none |
-| [TW204](#tw204) | enum-in-prose | warning | parameters | none |
+| [TW204](#tw204) | enum-in-prose | warning | parameters | unsafe (--fix-unsafe) when the values can be read |
 | [TW301](#tw301) | duplicate-tool | error | purpose | none |
 | [TW302](#tw302) | generic-name | warning | purpose | none |
 | [TW303](#tw303) | inconsistent-naming | info | purpose | none |
 | [TW304](#tw304) | token-budget | warning | conciseness | none |
+| [TW305](#tw305) | overlapping-tools | warning | purpose | none |
 | [TW401](#tw401) | missing-destructive-hint | warning | behavior | safe |
 | [TW402](#tw402) | missing-readonly-hint | info | behavior | none |
 | [TW403](#tw403) | hidden-instructions | error | safety | safe for invisible characters |
+| [TW501](#tw501) | resource-missing-description | warning | purpose | none |
+| [TW502](#tw502) | template-params-undocumented | info | parameters | none |
+| [TW511](#tw511) | prompt-missing-description | warning | purpose | none |
+| [TW512](#tw512) | prompt-argument-missing-description | info | parameters | none |
 
 ## TW101
 
@@ -116,6 +123,62 @@ Good:
     """
 ```
 
+## TW105
+
+**untyped-return** (description, default info)
+
+Tool returns dict, Any or has no return annotation, so it gets no useful outputSchema. Only checked from source; in live mode the result type is unknown.
+
+- Score dimension: output
+- Fix: none
+- Disable for one tool: `# toolwise: disable=TW105`
+
+Bad:
+
+```python
+@mcp.tool()
+def get_order(order_id: str) -> dict[str, Any]:
+    ...
+```
+
+Good:
+
+```python
+class Order(TypedDict):
+    id: str
+    status: str
+
+
+@mcp.tool()
+def get_order(order_id: str) -> Order:
+    ...
+```
+
+## TW106
+
+**missing-error-behavior** (description, default info)
+
+Tool that changes something never says what happens when it fails. Only checked for names with a write verb (create, update, delete, send, ...).
+
+- Score dimension: behavior
+- Fix: none
+- Disable for one tool: `# toolwise: disable=TW106`
+
+Bad:
+
+```python
+"""Cancel an order. Use when the customer asks to cancel. Returns the order."""
+```
+
+Good:
+
+```python
+"""Cancel an order. Use when the customer asks to cancel. Returns the order.
+
+    Fails with an error if the order has already shipped.
+    """
+```
+
 ## TW201
 
 **missing-param-description** (schema, default error)
@@ -189,10 +252,10 @@ def store(data: dict[str, str]): ...
 
 **enum-in-prose** (schema, default warning)
 
-Allowed values are listed in the description but not in the schema.
+Allowed values are listed in the description but not in the schema. --fix-unsafe changes `str` to `Literal[...]` when the values can be read exactly.
 
 - Score dimension: parameters
-- Fix: none
+- Fix: unsafe (--fix-unsafe) when the values can be read
 - Disable for one tool: `# toolwise: disable=TW204`
 
 Bad:
@@ -303,6 +366,36 @@ Good:
 Short, specific descriptions; rarely used tools split into a second server
 ```
 
+## TW305
+
+**overlapping-tools** (naming, default warning)
+
+Two tools have near-identical descriptions, or names that differ only by separators or a synonym verb (get_user and fetch_user), so a model cannot tell which to call.
+
+- Score dimension: purpose
+- Fix: none
+- Disable for one tool: `# toolwise: disable=TW305`
+
+Bad:
+
+```python
+@mcp.tool()
+def get_user(user_id: str): ...
+
+@mcp.tool()
+def fetch_user(user_id: str): ...
+```
+
+Good:
+
+```python
+@mcp.tool()
+def get_user(user_id: str): ...
+
+@mcp.tool()
+def get_user_activity(user_id: str): ...
+```
+
 ## TW401
 
 **missing-destructive-hint** (annotations, default warning)
@@ -371,4 +464,108 @@ Good:
 
 ```python
 """Get the weather for a city. Use when the user asks about weather. Returns a forecast."""
+```
+
+## TW501
+
+**resource-missing-description** (resources, default warning)
+
+A resource or resource template has no description.
+
+- Score dimension: purpose
+- Fix: none
+- Disable for one resource: `# toolwise: disable=TW501`
+
+Bad:
+
+```python
+@mcp.resource("config://app")
+def config() -> str:
+    ...
+```
+
+Good:
+
+```python
+@mcp.resource("config://app")
+def config() -> str:
+    """The app configuration as JSON: feature flags and limits."""
+```
+
+## TW502
+
+**template-params-undocumented** (resources, default info)
+
+A resource template has URI variables that nothing describes.
+
+- Score dimension: parameters
+- Fix: none
+- Disable for one resource: `# toolwise: disable=TW502`
+
+Bad:
+
+```python
+@mcp.resource("weather://{city}/{day}")
+def forecast(city: str, day: str) -> str:
+    """Weather forecast."""
+```
+
+Good:
+
+```python
+@mcp.resource("weather://{city}/{day}")
+def forecast(city: str, day: str) -> str:
+    """Weather forecast for a city (e.g. Paris) on a day (YYYY-MM-DD)."""
+```
+
+## TW511
+
+**prompt-missing-description** (prompts, default warning)
+
+A prompt has no description.
+
+- Score dimension: purpose
+- Fix: none
+- Disable for one prompt: `# toolwise: disable=TW511`
+
+Bad:
+
+```python
+@mcp.prompt()
+def review(code: str) -> str:
+    ...
+```
+
+Good:
+
+```python
+@mcp.prompt()
+def review(code: str) -> str:
+    """Ask for a code review of a snippet."""
+```
+
+## TW512
+
+**prompt-argument-missing-description** (prompts, default info)
+
+A prompt argument has no description.
+
+- Score dimension: parameters
+- Fix: none
+- Disable for one prompt: `# toolwise: disable=TW512`
+
+Bad:
+
+```python
+@mcp.prompt()
+def review(code: str) -> str: ...
+```
+
+Good:
+
+```python
+@mcp.prompt()
+def review(
+    code: Annotated[str, Field(description="The code to review.")],
+) -> str: ...
 ```

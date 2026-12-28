@@ -22,7 +22,7 @@ from typing import Any
 
 from toolwise.loaders.errors import LoadError
 from toolwise.loaders.project import MAX_DEPTH, Module, Project, Registration
-from toolwise.model import ParamDef, ServerModel, SourceLocation, ToolDef
+from toolwise.model import ParamDef, PromptDef, ResourceDef, ServerModel, SourceLocation, ToolDef
 
 # rule ids separated by commas, never across a line break
 _SUPPRESS_RE = re.compile(r"toolwise:[ \t]*disable=([A-Za-z0-9_]+(?:[ \t]*,[ \t]*[A-Za-z0-9_]+)*)")
@@ -108,40 +108,58 @@ def load_static(target: str, cwd: Path | None = None) -> ServerModel:
     _collect(project, entry, server_names, entry.tree, 0, visited, found)
 
     tools: list[ToolDef] = []
-    seen: set[tuple[Path, int, int, str]] = set()
+    prompts: list[PromptDef] = []
+    resources: list[ResourceDef] = []
+    seen: set[tuple[Path, int, int, str, str]] = set()
     target_parses = _parses_docstrings(tree)
     for reg in found:
-        key = (reg.module.path, reg.function.lineno, reg.function.col_offset, reg.prefix)
+        key = (reg.module.path, reg.function.lineno, reg.function.col_offset, reg.prefix, reg.kind)
         if key in seen:
             continue
         seen.add(key)
-        with _module_context(reg.module, reg.registered_in):
-            tool = _read_tool(
-                reg.function,
-                reg.registration,
-                reg.module.lines,
-                _display_path(reg.module.path, cwd),
-            )
+        parses = target_parses or _parses_docstrings(reg.module.tree)
+        shown = _display_path(reg.module.path, cwd)
+        with _module_context(reg.module, reg.registered_in, project):
+            if reg.kind == "prompt":
+                prompt = _read_prompt(
+                    reg.function, reg.registration, reg.module.lines, shown, parses
+                )
+                if reg.prefix:
+                    prompt = prompt.model_copy(update={"name": f"{reg.prefix}_{prompt.name}"})
+                prompts.append(prompt)
+                continue
+            if reg.kind == "resource":
+                resources.append(
+                    _read_resource(reg.function, reg.registration, reg.module.lines, shown, parses)
+                )
+                continue
+            tool = _read_tool(reg.function, reg.registration, reg.module.lines, shown)
         if reg.prefix:
             tool = tool.model_copy(update={"name": f"{reg.prefix}_{tool.name}"})
-        if target_parses or _parses_docstrings(reg.module.tree):
+        if parses:
             tool = _with_docstring_descriptions(tool, ast.get_docstring(reg.function))
         tools.append(tool)
-    if not tools:  # a silent "0 tools, score 100" would pass CI by mistake
+    if not (tools or prompts or resources):  # a silent "0 tools, score 100" would pass CI
         raise LoadError(
             f"No tools found in {path}. toolwise looks for @<server>.tool functions, "
             "<server>.tool(fn) / add_tool(fn) calls, Tool.from_function(...) objects and "
             "mounted servers, also in modules imported from this project. If tools are "
             "registered another way, try --import or a live mode."
         )
-    return ServerModel(source=str(_display_path(path, cwd)), tools=tools)
+    return ServerModel(
+        source=str(_display_path(path, cwd)), tools=tools, prompts=prompts, resources=resources
+    )
 
 
 @contextmanager
-def _module_context(module: Module, registered_in: Module | None = None) -> Iterator[None]:
+def _module_context(
+    module: Module, registered_in: Module | None = None, project: Project | None = None
+) -> Iterator[None]:
     """Module-level constants and aliases of the file a tool is defined in, plus those of the
-    file that registers it (``mcp.tool(fn, description=DESC)`` in another module), which win."""
-    consts = _module_constants(module.tree)
+    file that registers it (``mcp.tool(fn, description=DESC)`` in another module), which win.
+    UPPER_CASE string constants imported from other project files are known too."""
+    consts = _imported_constants(project, module) if project is not None else {}
+    consts.update(_module_constants(module.tree))
     exprs = _module_expressions(module.tree)
     if registered_in is not None and registered_in.path != module.path:
         consts = {**consts, **_module_constants(registered_in.tree)}
@@ -153,6 +171,23 @@ def _module_context(module: Module, registered_in: Module | None = None) -> Iter
     finally:
         _CONSTANTS.reset(constants)
         _EXPRESSIONS.reset(expressions)
+
+
+def _imported_constants(project: Project, module: Module) -> dict[str, str]:
+    """``from .constants import LIMIT_TEXT``: string constants defined in another project file.
+    Only UPPER_CASE names, one level deep, so the walk stays small."""
+    found: dict[str, str] = {}
+    for local, (dotted, attr, level) in module.imports.items():
+        if attr is None or not local.isupper():
+            continue
+        path = project.resolve(module, dotted, level)
+        other = project.module(path) if path is not None else None
+        if other is None or other.path == module.path:
+            continue
+        text = _module_constants(other.tree).get(attr)
+        if text is not None:
+            found[local] = text
+    return found
 
 
 def _collect(
@@ -170,8 +205,9 @@ def _collect(
     if depth > MAX_DEPTH or key in visited:
         return
     visited.add(key)
-    for fn, reg in _tool_functions(scope, server_names):
-        out.append(Registration(module, fn, reg, prefix))
+    for kind in KINDS:
+        for fn, reg in _tool_functions(scope, server_names, kind):
+            out.append(Registration(module, fn, reg, prefix, kind=kind))
 
     local_defs = {
         n.name for n in ast.walk(scope) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -180,30 +216,33 @@ def _collect(
         if not isinstance(call, ast.Call):
             continue
         func = call.func
-        if _is_server_attr(func, _REGISTER_CALLS, server_names) and call.args:
+        call_kind = _call_kind(func, server_names)
+        if call_kind is not None and call.args:
+            kind = call_kind
             arg = call.args[0]
             # mcp.add_tool(x_tool) or mcp.add_tool(x_tool.fn, x_tool.name, ...)
             holder = arg.value if isinstance(arg, ast.Attribute) and arg.attr == "fn" else arg
             tool_object = (
-                _tool_object(project, module, scope, holder.id)
+                _tool_object(project, module, scope, holder.id, kind)
                 if isinstance(holder, ast.Name)
                 else None
             )
             if tool_object is not None:  # x_tool = Tool.from_function(...); mcp.add_tool(x_tool)
-                _add_from_function(project, tool_object[0], tool_object[1], prefix, out)
+                _add_from_function(project, tool_object[0], tool_object[1], prefix, out, kind)
             elif (isinstance(arg, ast.Name) and arg.id not in local_defs) or (
                 isinstance(arg, ast.Attribute)  # mod.fn, but not self.method
                 and not (isinstance(arg.value, ast.Name) and arg.value.id == "self")
             ):
-                _add_function(project, module, arg, call, prefix, out)
-            elif isinstance(arg, ast.Call) and _is_tool_from_function(arg):
-                _add_from_function(project, module, arg, prefix, out)
+                _add_function(project, module, arg, call, prefix, out, kind)
+            elif isinstance(arg, ast.Call) and _is_tool_from_function(arg, kind):
+                _add_from_function(project, module, arg, prefix, out, kind)
         elif _is_server_attr(func, _MOUNT_CALLS, server_names) and call.args:
             _follow_mount(project, module, call, depth, visited, out, prefix)
         else:
             _follow_server_argument(project, module, call, server_names, depth, visited, out)
 
-    _tool_object_loops(project, module, scope, server_names, prefix, out)
+    for kind in KINDS:
+        _tool_object_loops(project, module, scope, server_names, prefix, out, kind)
     _getattr_loops(project, module, scope, server_names, prefix, out)
     if scope is module.tree:
         _side_effect_imports(project, module, server_names, depth, visited, out, prefix)
@@ -216,16 +255,24 @@ def _add_function(
     registration: ast.expr,
     prefix: str,
     out: list[Registration],
+    kind: str = "tool",
 ) -> None:
     found = project.definition(module, ref)
     if found is not None and isinstance(found[1], (ast.FunctionDef, ast.AsyncFunctionDef)):
-        out.append(Registration(found[0], found[1], registration, prefix, registered_in=module))
+        out.append(
+            Registration(found[0], found[1], registration, prefix, registered_in=module, kind=kind)
+        )
 
 
 def _add_from_function(
-    project: Project, module: Module, call: ast.Call, prefix: str, out: list[Registration]
+    project: Project,
+    module: Module,
+    call: ast.Call,
+    prefix: str,
+    out: list[Registration],
+    kind: str = "tool",
 ) -> None:
-    """``Tool.from_function(fn, name=..., description=...)``."""
+    """``Tool.from_function(fn, name=..., description=...)``, also ``Prompt`` and ``Resource``."""
     ref = next((kw.value for kw in call.keywords if kw.arg == "fn"), None)
     if ref is None and call.args:
         ref = call.args[0]
@@ -240,13 +287,13 @@ def _add_from_function(
         None,
     )
     if local is not None:
-        out.append(Registration(module, local, call, prefix))
+        out.append(Registration(module, local, call, prefix, kind=kind))
     else:
-        _add_function(project, module, ref, call, prefix, out)
+        _add_function(project, module, ref, call, prefix, out, kind)
 
 
 def _tool_object(
-    project: Project, module: Module, scope: ast.AST, name: str
+    project: Project, module: Module, scope: ast.AST, name: str, kind: str = "tool"
 ) -> tuple[Module, ast.Call] | None:
     """The ``Tool.from_function(...)`` call a name is bound to, here or where it is imported
     from, or None when the name is something else."""
@@ -255,17 +302,17 @@ def _tool_object(
             isinstance(node, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
             and isinstance(node.value, ast.Call)
-            and _is_tool_from_function(node.value)
+            and _is_tool_from_function(node.value, kind)
         ):
             return module, node.value
     value = module.top_level(name)
-    if isinstance(value, ast.Call) and _is_tool_from_function(value):
+    if isinstance(value, ast.Call) and _is_tool_from_function(value, kind):
         return module, value
     if value is None:
         found = project.import_of(module, name)
         if found is not None and found[1] is not None:
             source = found[0].top_level(found[1])
-            if isinstance(source, ast.Call) and _is_tool_from_function(source):
+            if isinstance(source, ast.Call) and _is_tool_from_function(source, kind):
                 return found[0], source
     return None
 
@@ -277,6 +324,7 @@ def _tool_object_loops(
     server_names: set[str],
     prefix: str,
     out: list[Registration],
+    kind: str = "tool",
 ) -> None:
     """``for t in all_tools: mcp.add_tool(t)`` or ``mcp.add_tool(t.fn, t.name, ...)``, where the
     list holds ``Tool.from_function(...)`` objects. Only lists that reach this server count."""
@@ -286,7 +334,7 @@ def _tool_object_loops(
         var = loop.target.id
         registers = any(
             isinstance(call, ast.Call)
-            and _is_server_attr(call.func, _REGISTER_CALLS, server_names)
+            and _call_kind(call.func, server_names) == kind
             and call.args
             and (
                 (isinstance(call.args[0], ast.Name) and call.args[0].id == var)
@@ -315,9 +363,9 @@ def _tool_object_loops(
             assert isinstance(seq, (ast.List, ast.Tuple))
             for element in seq.elts:
                 if isinstance(element, ast.Name):
-                    found = _tool_object(project, module, module.tree, element.id)
+                    found = _tool_object(project, module, module.tree, element.id, kind)
                     if found is not None:
-                        _add_from_function(project, found[0], found[1], prefix, out)
+                        _add_from_function(project, found[0], found[1], prefix, out, kind)
 
 
 def _resolve_list(module: Module, scope: ast.AST, node: ast.expr) -> ast.expr | None:
@@ -327,6 +375,14 @@ def _resolve_list(module: Module, scope: ast.AST, node: ast.expr) -> ast.expr | 
         value = module.top_level(node.id)
         if isinstance(value, (ast.List, ast.Tuple)):
             return value
+        for assign in ast.walk(scope):  # a list assigned inside the function that loops
+            if (
+                isinstance(assign, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == node.id for t in assign.targets)
+                and isinstance(assign.value, (ast.List, ast.Tuple))
+                and assign.value.elts  # `selected = []` filled later: use the module's lists
+            ):
+                return assign.value
     return None
 
 
@@ -601,17 +657,41 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 
 _REGISTER_CALLS = {"tool", "add_tool"}
+KINDS = ("tool", "prompt", "resource")
+# decorator names, registration calls and from_function classes for each kind of object
+_DECORATORS = {"tool": {"tool"}, "prompt": {"prompt"}, "resource": {"resource"}}
+_CALLS = {
+    "tool": _REGISTER_CALLS,
+    "prompt": {"prompt", "add_prompt"},
+    "resource": {"add_resource", "add_template"},
+}
+_CLASSES = {
+    "tool": {"Tool", "FunctionTool"},
+    "prompt": {"Prompt", "FunctionPrompt"},
+    "resource": {"Resource", "FunctionResource", "ResourceTemplate", "FunctionResourceTemplate"},
+}
+
+
+def _call_kind(func: ast.expr, server_names: set[str]) -> str | None:
+    """``tool`` for ``mcp.tool(...)`` / ``mcp.add_tool(...)``, ``prompt`` for ``mcp.prompt`` /
+    ``mcp.add_prompt``, ``resource`` for ``mcp.add_resource`` / ``mcp.add_template``."""
+    for kind in KINDS:
+        if _is_server_attr(func, _CALLS[kind], server_names):
+            return kind
+    return None
+
+
 _MOUNT_CALLS = {"mount", "import_server"}
 _FROM_FUNCTION = "from_function"
-_TOOL_CLASSES = {"Tool", "FunctionTool"}  # not Prompt.from_function / Resource.from_function
 
 
-def _is_tool_from_function(node: ast.expr) -> bool:
+def _is_tool_from_function(node: ast.expr, kind: str = "tool") -> bool:
+    """``Tool.from_function(...)`` (or ``Prompt`` / ``Resource`` for those kinds)."""
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == _FROM_FUNCTION
-        and _call_name(node.func.value) in _TOOL_CLASSES
+        and _call_name(node.func.value) in _CLASSES[kind]
     )
 
 
@@ -625,7 +705,7 @@ def _is_server_attr(node: ast.expr, attrs: set[str], server_names: set[str]) -> 
 
 
 def _tool_functions(
-    tree: ast.AST, server_names: set[str]
+    tree: ast.AST, server_names: set[str], kind: str = "tool"
 ) -> Iterable[tuple[FunctionNode, ast.expr]]:
     """Tool functions with the decorator or call that registers them.
 
@@ -640,7 +720,7 @@ def _tool_functions(
         functions.setdefault(node.name, node)
         for decorator in node.decorator_list:
             target = decorator.func if isinstance(decorator, ast.Call) else decorator
-            if _is_server_attr(target, {"tool"}, server_names):
+            if _is_server_attr(target, _DECORATORS[kind], server_names):
                 seen.add(id(node))
                 yield node, decorator
                 break
@@ -648,7 +728,7 @@ def _tool_functions(
         n
         for n in ast.walk(tree)
         if isinstance(n, ast.Call)
-        and _is_server_attr(n.func, _REGISTER_CALLS, server_names)
+        and _is_server_attr(n.func, _CALLS[kind], server_names)
         and n.args
         and (
             isinstance(n.args[0], ast.Name)
@@ -702,6 +782,106 @@ def _read_tool(node: FunctionNode, decorator: ast.expr, lines: list[str], path: 
         function_name=node.name,
         returns_description=_docstring_returns(docstring or ""),
         return_annotation=ast.unparse(node.returns) if node.returns is not None else None,
+    )
+
+
+def _registration_args(node: FunctionNode, registration: ast.expr) -> list[ast.expr]:
+    """Positional arguments that are not the function: ``@mcp.prompt("name")`` gives
+    ``["name"]``, and so do ``Prompt.from_function(fn, "name")`` and ``mcp.prompt(fn, "name")``."""
+    if not isinstance(registration, ast.Call):
+        return []
+    if registration in node.decorator_list:
+        return list(registration.args)
+    return list(registration.args[1:])
+
+
+def _header_and_location(
+    node: FunctionNode, lines: list[str], path: Path, docstring: str
+) -> tuple[frozenset[str], SourceLocation]:
+    first_line = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+    return (
+        _suppressions(lines, first_line, node, docstring),
+        SourceLocation(file=path, line=node.lineno, column=node.col_offset + 1),
+    )
+
+
+def _read_prompt(
+    node: FunctionNode, registration: ast.expr, lines: list[str], path: Path, parses: bool
+) -> PromptDef:
+    """A prompt as the server lists it: name, description and arguments from the signature.
+    Prompt arguments get the same ``Field(description=...)`` descriptions as tool parameters."""
+    kwargs = _decorator_kwargs(registration)
+    positional = _registration_args(node, registration)
+    docstring = ast.get_docstring(node)
+    description = _str_value(kwargs.get("description"))
+    if description is None and docstring:
+        description = _docstring_summary(docstring) if parses else docstring
+    name = (
+        _str_value(kwargs.get("name"))
+        or (_str_value(positional[0]) if positional else None)
+        or node.name
+    )
+    doc_params = _docstring_params(docstring or "")
+    arguments = list(_read_params(node, doc_params, path))
+    if parses:
+        arguments = [
+            a.model_copy(update={"description": a.doc_description})
+            if not a.description and a.doc_description
+            else a
+            for a in arguments
+        ]
+    suppressed, location = _header_and_location(node, lines, path, docstring or "")
+    return PromptDef(
+        name=name,
+        description=description or None,
+        title=_str_value(kwargs.get("title")),
+        arguments=arguments,
+        suppressed=suppressed,
+        location=location,
+        origin="static",
+        function_name=node.name,
+    )
+
+
+UNKNOWN_URI = "<unknown uri>"
+
+
+def _read_resource(
+    node: FunctionNode, registration: ast.expr, lines: list[str], path: Path, parses: bool
+) -> ResourceDef:
+    """``@mcp.resource("weather://{city}")`` or ``Resource.from_function(fn, uri=...)``.
+    A URI with ``{...}`` makes it a resource template."""
+    kwargs = _decorator_kwargs(registration)
+    positional = _registration_args(node, registration)
+    docstring = ast.get_docstring(node)
+    uri = _str_value(kwargs.get("uri") or kwargs.get("uri_template"))
+    if uri is None and positional:
+        uri = _str_value(positional[0])
+    uri = uri or UNKNOWN_URI
+    description = _str_value(kwargs.get("description"))
+    if description is None and docstring:
+        description = _docstring_summary(docstring) if parses else docstring
+    params = list(_read_params(node, _docstring_params(docstring or ""), path))
+    if parses:
+        params = [
+            p.model_copy(update={"description": p.doc_description})
+            if not p.description and p.doc_description
+            else p
+            for p in params
+        ]
+    suppressed, location = _header_and_location(node, lines, path, docstring or "")
+    return ResourceDef(
+        uri=uri,
+        name=_str_value(kwargs.get("name")) or node.name,
+        description=description or None,
+        title=_str_value(kwargs.get("title")),
+        mime_type=_str_value(kwargs.get("mime_type")),
+        template="{" in uri,
+        params=params,
+        suppressed=suppressed,
+        location=location,
+        origin="static",
+        function_name=node.name,
     )
 
 
@@ -784,7 +964,10 @@ def _str_value(node: ast.expr | None) -> str | None:
         return "".join(parts)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left, right = _str_value(node.left), _str_value(node.right)
-        return left + right if left is not None and right is not None else None
+        if left is None and right is None:
+            return None
+        # "Known text " + SOMETHING_UNKNOWN: keep what is known, as for f-strings
+        return (left if left is not None else "...") + (right if right is not None else "...")
     if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
         inner = _str_value(node.args[0])
         if inner is None:

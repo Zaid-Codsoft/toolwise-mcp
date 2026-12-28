@@ -99,22 +99,94 @@ def untyped_param(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
             )
 
 
+_INTRO_RE = re.compile(
+    r"\b(?:must be one of|one of|possible values(?: are)?|allowed values(?: are)?|"
+    r"valid values(?: are)?|either)(?:\s+the following)?(?:\s+values)?\s*:?\s*"
+    r"(?P<list>[^.;\n()]+)",
+    re.IGNORECASE,
+)
+_QUOTED_RUN_RE = re.compile(
+    r"(?:['\"`][\w.-]+['\"`]\s*(?:,\s*)?(?:(?:or|and)\s+)?){2,}", re.IGNORECASE
+)
+_QUOTED_RE = re.compile(r"['\"`]([\w.-]+)['\"`]")
+_ANY_QUOTED_RE = re.compile(r"['\"`]([^'\"`]+)['\"`]")
+_VALUE_RE = re.compile(r"^[A-Za-z0-9_][\w.-]*$")
+_SPLIT_RE = re.compile(r"\s*(?:,|\bor\b|\band\b|/)\s*")
+# "(e.g., 'en', 'fr')" lists examples, not the allowed values
+_EXAMPLE_RE = re.compile(
+    r"\b(e\.\s?g\b|eg\b|for example|for instance|such as|including|like)\W*$", re.IGNORECASE
+)
+# the list is open, or describes fields inside a JSON value: never turn it into a Literal
+_OPEN_LIST_RE = re.compile(
+    r"\.\.\.|…|\betc\b|\band so on\b|\bother values\b|\bjson\b|\be\.\s?g\b|"
+    r"\bfor example\b|\bsuch as\b",
+    re.IGNORECASE,
+)
+# annotations that --fix-unsafe can turn into Literal[...]: str, alone or in Optional / Annotated
+STR_ANNOTATION_RE = re.compile(
+    r"^(?:Annotated\[)?(?:str|Optional\[str\]|str \| None)(?:,.*\])?$", re.DOTALL
+)
+
+
+def lists_examples(text: str) -> bool:
+    """True when the only list in the text is a list of examples ("e.g., 'en', 'fr'")."""
+    match = _ENUM_PROSE_RE.search(text)
+    if match is None or match.group(1):
+        return False  # "one of", "allowed values", ...: a real list of values
+    return bool(_EXAMPLE_RE.search(text[: match.start()]))
+
+
+def enum_values_from_prose(text: str) -> list[str] | None:
+    """The values a description lists ("One of open, shipped or cancelled", "'c' or 'f'"),
+    or None when they cannot be read with confidence. Never guesses: lists of examples,
+    open lists ("...", "etc") and values inside JSON give None."""
+    if _OPEN_LIST_RE.search(text):
+        return None
+    candidates: list[list[str]] = []
+    intro = _INTRO_RE.search(text)
+    if intro:
+        parts = [p.strip().strip("'\"`") for p in _SPLIT_RE.split(intro.group("list").strip())]
+        candidates.append([p for p in parts if p])
+    run = _QUOTED_RUN_RE.search(text)
+    if run:
+        values = _QUOTED_RE.findall(run.group(0))
+        # every quoted string in the text must be one of them ('creative commons' is not)
+        if set(_ANY_QUOTED_RE.findall(text)) <= set(values):
+            candidates.append(values)
+    for values in candidates:
+        unique = list(dict.fromkeys(values))
+        if len(unique) >= 2 and all(_VALUE_RE.match(v) for v in unique):
+            return unique
+    return None
+
+
 @tool_rule(
     id="TW204",
     name="enum-in-prose",
     category="schema",
     severity=Severity.WARNING,
-    summary="Allowed values are listed in the description but not in the schema.",
+    summary=(
+        "Allowed values are listed in the description but not in the schema. "
+        "--fix-unsafe changes `str` to `Literal[...]` when the values can be read exactly."
+    ),
+    fixable="unsafe (--fix-unsafe) when the values can be read",
     dimension="parameters",
 )
 def enum_in_prose(tool: ToolDef, ctx: Context) -> Iterator[Finding]:
     for param in tool.params:
         text = param.description or param.doc_description or ""
-        if param.enum or not text or not _ENUM_PROSE_RE.search(text):
+        if param.enum or not text or not _ENUM_PROSE_RE.search(text) or lists_examples(text):
             continue
+        fixable = (
+            tool.origin == "static"
+            and param.annotation is not None
+            and STR_ANNOTATION_RE.match(param.annotation) is not None
+            and enum_values_from_prose(text) is not None
+        )
         yield ctx.finding(
             f"Parameter '{param.name}' of tool '{tool.name}' lists its allowed values in prose. "
             "Use Literal[...] (or an enum) so the schema enforces them.",
             tool=tool,
             location=param.location,
+            fix="unsafe" if fixable else "none",
         )

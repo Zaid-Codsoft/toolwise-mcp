@@ -114,6 +114,14 @@ def check(
     diff: Annotated[
         bool, typer.Option("--diff", help="Show safe fixes as a diff; write nothing.")
     ] = False,
+    fix_unsafe: Annotated[
+        bool,
+        typer.Option(
+            "--fix-unsafe",
+            help="Also apply fixes that change types (str to Literal[...]); shows the diff. "
+            "With --diff, only shows it.",
+        ),
+    ] = False,
     llm_rewrite: Annotated[
         bool, typer.Option("--llm-rewrite", help="Draft better descriptions with an LLM (opt-in).")
     ] = False,
@@ -156,9 +164,10 @@ def check(
         typer.echo(f"Wrote {count} findings to baseline {write_baseline_to}", err=True)
         raise typer.Exit(EXIT_OK)
 
-    if fix or diff:
-        _run_fixes(result, editable, write=fix, show_diff=diff)
-        if fix and editable:
+    if fix or diff or fix_unsafe:
+        write = fix or (fix_unsafe and not diff)
+        _run_fixes(result, editable, write=write, show_diff=diff or fix_unsafe, unsafe=fix_unsafe)
+        if write and editable:
             server, _ = load()
             result = check_server(server, config)
 
@@ -350,8 +359,10 @@ def _load(
         raise typer.Exit(EXIT_LOAD) from exc
 
 
-def _run_fixes(result: CheckResult, editable: bool, *, write: bool, show_diff: bool) -> None:
-    safe = [f for f in result.findings if f.fix == "safe"]
+def _run_fixes(
+    result: CheckResult, editable: bool, *, write: bool, show_diff: bool, unsafe: bool = False
+) -> None:
+    safe = [f for f in result.findings if f.fix == "safe" or (unsafe and f.fix == "unsafe")]
     if not editable:
         typer.echo("Live mode cannot edit code. Suggested safe fixes:", err=True)
         for f in safe:
@@ -359,7 +370,7 @@ def _run_fixes(result: CheckResult, editable: bool, *, write: bool, show_diff: b
         return
     from toolwise.fix import plan_fixes, write_fixes
 
-    fixes = plan_fixes(result)
+    fixes = plan_fixes(result, unsafe=unsafe)
     if show_diff:  # stderr, so --format json/sarif on stdout stays valid
         for item in fixes:
             if item.changed:
@@ -370,6 +381,13 @@ def _run_fixes(result: CheckResult, editable: bool, *, write: bool, show_diff: b
     if write:
         count = write_fixes(fixes)
         typer.echo(f"Fixed {count} issue{'s' if count != 1 else ''}.", err=True)
+    held = sum(1 for f in result.findings if f.fix == "unsafe")
+    if held and not unsafe:
+        typer.echo(
+            f"{held} more fix{'es' if held != 1 else ''} change types and need --fix-unsafe "
+            "(preview with --diff --fix-unsafe).",
+            err=True,
+        )
 
 
 def _relative(path: Path) -> str:

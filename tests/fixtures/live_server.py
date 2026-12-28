@@ -26,6 +26,23 @@ def list_notes(
     return []
 
 
+@mcp.resource("notes://all")
+def all_notes() -> str:
+    return ""
+
+
+@mcp.resource("notes://{note_id}")
+def one_note(note_id: str) -> str:
+    """One note as text."""
+    return note_id
+
+
+@mcp.prompt()
+def summarize_notes(tag: str) -> str:
+    """Summarize the notes with a tag."""
+    return tag
+
+
 if __name__ == "__main__":
     import sys
 

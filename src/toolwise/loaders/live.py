@@ -1,8 +1,9 @@
 """Live loader: connects to a running MCP server and lists what it exposes.
 
 Needs the optional ``live`` extra (``pip install toolwise-mcp[live]``), which installs the
-official ``mcp`` package. It only calls ``initialize`` and ``tools/list``; it never calls a
-tool (SRS 8.1).
+official ``mcp`` package. It only calls ``initialize``, ``tools/list`` and, when the server
+advertises those capabilities, ``resources/list``, ``resources/templates/list`` and
+``prompts/list``. It never calls a tool, reads a resource or gets a prompt (SRS 8.1).
 """
 
 from __future__ import annotations
@@ -89,7 +90,7 @@ def load_live(target: LiveTarget) -> ServerModel:
             "Live mode needs the 'live' extra: pip install 'toolwise-mcp[live]'"
         ) from exc
     try:
-        entries = anyio.run(_list_tools, target)
+        listed = anyio.run(_list_tools, target)
     except LoadError:
         raise
     except TimeoutError as exc:
@@ -99,10 +100,16 @@ def load_live(target: LiveTarget) -> ServerModel:
     except Exception as exc:
         detail = mask(f"{type(exc).__name__}: {exc}", target.headers)
         raise LoadError(f"Could not list tools from {target.describe()}: {detail}") from exc
-    return server_from_entries(entries, source=target.describe())
+    return server_from_entries(
+        listed["tools"],
+        source=target.describe(),
+        resources=listed["resources"],
+        resource_templates=listed["resourceTemplates"],
+        prompts=listed["prompts"],
+    )
 
 
-async def _list_tools(target: LiveTarget) -> list[dict[str, Any]]:
+async def _list_tools(target: LiveTarget) -> dict[str, list[dict[str, Any]]]:
     try:
         import anyio
         from mcp import ClientSession
@@ -143,25 +150,48 @@ def _http_streams(target: LiveTarget) -> Any:
     return old_client(url, headers=dict(target.headers))  # pragma: no cover
 
 
-async def _list_page(session: Any, cursor: str | None) -> Any:
+async def _list_page(session: Any, method: str, cursor: str | None) -> Any:
+    lister = getattr(session, method)
     if cursor is None:
-        return await session.list_tools()
+        return await lister()
     try:  # mcp 2.x
         from mcp.types import PaginatedRequestParams
 
-        return await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
+        return await lister(params=PaginatedRequestParams(cursor=cursor))
     except (ImportError, TypeError):  # pragma: no cover - mcp 1.x
-        return await session.list_tools(cursor)
+        return await lister(cursor)
 
 
-async def _collect(session: Any) -> list[dict[str, Any]]:
-    await session.initialize()
+async def _list_all(session: Any, method: str, field: str) -> list[dict[str, Any]]:
+    """Every page of one ``*/list`` method, up to MAX_PAGES."""
     entries: list[dict[str, Any]] = []
     cursor: str | None = None
     for _ in range(MAX_PAGES):
-        result = await _list_page(session, cursor)
-        entries.extend(t.model_dump(by_alias=True, exclude_none=True) for t in result.tools)
+        result = await _list_page(session, method, cursor)
+        camel = "".join(w if i == 0 else w.title() for i, w in enumerate(field.split("_")))
+        items = getattr(result, field, None) or getattr(result, camel, None) or []  # 2.x, 1.x
+        entries.extend(item.model_dump(by_alias=True, exclude_none=True) for item in items)
         cursor = getattr(result, "next_cursor", None) or getattr(result, "nextCursor", None)
         if not cursor:
             break
     return entries
+
+
+async def _collect(session: Any) -> dict[str, list[dict[str, Any]]]:
+    init = await session.initialize()
+    capabilities = getattr(init, "capabilities", None)
+    listed: dict[str, list[dict[str, Any]]] = {
+        "tools": await _list_all(session, "list_tools", "tools"),
+        "resources": [],
+        "resourceTemplates": [],
+        "prompts": [],
+    }
+    # only what the server says it supports; a server without them may answer with an error
+    if getattr(capabilities, "resources", None) is not None:
+        listed["resources"] = await _list_all(session, "list_resources", "resources")
+        listed["resourceTemplates"] = await _list_all(
+            session, "list_resource_templates", "resource_templates"
+        )
+    if getattr(capabilities, "prompts", None) is not None:
+        listed["prompts"] = await _list_all(session, "list_prompts", "prompts")
+    return listed

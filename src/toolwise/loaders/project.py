@@ -98,6 +98,8 @@ class Registration:
     prefix: str = ""
     # the module whose code registers the tool, when that is not where it is defined
     registered_in: Module | None = None
+    kind: str = "tool"
+    """"tool", "prompt" or "resource"."""
 
 
 def _project_root(entry: Path, chain: list[Path]) -> Path:

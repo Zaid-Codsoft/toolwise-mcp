@@ -8,7 +8,7 @@ import pytest
 
 from toolwise.config import Config
 from toolwise.engine import check_server
-from toolwise.model import ParamDef, ServerModel, ToolDef
+from toolwise.model import ParamDef, PromptDef, ResourceDef, ServerModel, ToolDef
 
 GOOD_DESC = "Get one order by id. Use when the user gives an order id. Returns the order."
 
@@ -21,15 +21,35 @@ def param(name: str = "order_id", description: str | None = "The order id.", **k
     return ParamDef(name=name, description=description, **kw)
 
 
-def fired(rule: str, *tools: ToolDef, config: dict[str, Any] | None = None) -> bool:
-    cfg = Config.model_validate({**(config or {}), "select": [rule]})
-    return any(
-        f.rule_id == rule
-        for f in check_server(ServerModel(source="t", tools=list(tools)), cfg).findings
+def resource(
+    uri: str = "config://app", description: str | None = "The config.", **kw: Any
+) -> ResourceDef:
+    return ResourceDef(
+        uri=uri, name=kw.pop("name", "res"), description=description, template="{" in uri, **kw
     )
 
 
-CASES: list[tuple[str, list[ToolDef], bool]] = [
+def prompt(name: str = "review", description: str | None = "Review code.", **kw: Any) -> PromptDef:
+    return PromptDef(name=name, description=description, **kw)
+
+
+Item = ToolDef | ResourceDef | PromptDef
+
+
+def fired(rule: str, *items: Item, config: dict[str, Any] | None = None) -> bool:
+    cfg = Config.model_validate({**(config or {}), "select": [rule]})
+    server = ServerModel(
+        source="t",
+        tools=[i for i in items if isinstance(i, ToolDef)],
+        resources=[i for i in items if isinstance(i, ResourceDef)],
+        prompts=[i for i in items if isinstance(i, PromptDef)],
+    )
+    return any(f.rule_id == rule for f in check_server(server, cfg).findings)
+
+
+SIX = "Look up the current shipping status of one customer order by its order id."
+
+CASES: list[tuple[str, list[Any], bool]] = [
     # TW101 missing-description
     ("TW101", [tool(description=None)], True),
     ("TW101", [tool(description="")], True),
@@ -62,6 +82,31 @@ CASES: list[tuple[str, list[ToolDef], bool]] = [
     ("TW104", [tool()], False),
     ("TW104", [tool(description="Use to ping.", return_annotation="None")], False),
     ("TW104", [tool(description="Use to look up.", output_schema={"type": "object"})], False),
+    # TW105 untyped-return (static source only)
+    ("TW105", [tool(function_name="f", return_annotation=None)], True),
+    ("TW105", [tool(function_name="f", return_annotation="Dict[str, Any]")], True),
+    ("TW105", [tool(function_name="f", return_annotation="Any")], True),
+    ("TW105", [tool(function_name="f", return_annotation="list[dict]")], True),
+    ("TW105", [tool(function_name="f", return_annotation="str")], False),
+    ("TW105", [tool(function_name="f", return_annotation="Order")], False),
+    ("TW105", [tool(function_name="f", return_annotation="list[Order]")], False),
+    ("TW105", [tool(origin="live")], False),
+    ("TW105", [tool(function_name="f", output_schema={"type": "object"})], False),
+    # TW106 missing-error-behavior
+    ("TW106", [tool("delete_order", "Delete one order by id.")], True),
+    ("TW106", [tool("createUser", "Creates a user account with a name.")], True),
+    ("TW106", [tool("batch_put_values", "Write many property values at once.")], True),
+    ("TW106", [tool("delete_order", "Delete an order. Fails if it has shipped.")], False),
+    (
+        "TW106",
+        [tool("send_mail", "Send a mail. Returns an error if the address is invalid.")],
+        False,
+    ),
+    ("TW106", [tool("get_transfer_job", "Get one transfer job.")], False),
+    ("TW106", [tool("describe_create_case_options", "Show case options.")], False),
+    ("TW106", [tool("create_timestamp_range", "Create a formatted timestamp range.")], False),
+    ("TW106", [tool("delete_x", "Delete x.", annotations={"readOnlyHint": True})], False),
+    ("TW106", [tool("delete_x", None)], False),
     # TW201 missing-param-description
     ("TW201", [tool(params=[param(description=None)])], True),
     ("TW201", [tool(params=[param(description="")])], True),
@@ -94,6 +139,9 @@ CASES: list[tuple[str, list[ToolDef], bool]] = [
     ),
     ("TW204", [tool(params=[param("status", "Order status to filter by.")])], False),
     ("TW204", [tool(params=[param()])], False),
+    # a list of examples is not a list of allowed values (amazon-translate, roda)
+    ("TW204", [tool(params=[param("lang", "Language code (e.g., 'en', 'es', 'fr')")])], False),
+    ("TW204", [tool(params=[param("org", "Organization, such as 'NASA', 'NOAA'")])], False),
     # TW301 duplicate-tool
     ("TW301", [tool("a"), tool("a")], True),
     ("TW301", [tool("a"), tool("b"), tool("a")], True),
@@ -122,6 +170,34 @@ CASES: list[tuple[str, list[ToolDef], bool]] = [
     ("TW304", [tool()], False),
     ("TW304", [tool("a"), tool("b")], False),
     ("TW304", [], False),
+    # TW305 overlapping-tools
+    ("TW305", [tool("get_user"), tool("fetch_user")], True),
+    ("TW305", [tool("search_orders"), tool("find-orders")], True),
+    ("TW305", [tool("orders_a", SIX), tool("orders_b", SIX)], True),
+    ("TW305", [tool("x", SIX), tool("y", SIX.replace("shipping", "delivery"))], True),
+    ("TW305", [tool("get_user", SIX), tool("get_users", "List users. Use when asked.")], False),
+    ("TW305", [tool("a", "List orders."), tool("b", "List orders.")], False),  # under 6 words
+    (
+        "TW305",
+        [
+            tool(
+                "describe_keyspace", "Gets detailed information about a keyspace - args: keyspace"
+            ),
+            tool(
+                "describe_table", "Gets detailed information about a table - args: keyspace, table"
+            ),
+        ],
+        False,
+    ),
+    (
+        "TW305",
+        [
+            tool("link_series", "Associate a time series with an asset property in SiteWise."),
+            tool("unlink_series", "Disassociate a time series from an asset property in SiteWise."),
+        ],
+        False,
+    ),
+    ("TW305", [tool("get_order", SIX), tool("get_user", "Get one user. Use when asked.")], False),
     # TW401 missing-destructive-hint
     ("TW401", [tool("delete_order")], True),
     ("TW401", [tool("sendEmail")], True),
@@ -143,6 +219,39 @@ CASES: list[tuple[str, list[ToolDef], bool]] = [
     ("TW403", [tool()], False),
     ("TW403", [tool(description="Use when the user asks about the system status.")], False),
     ("TW403", [tool(params=[param()])], False),
+    # TW501 resource-missing-description
+    ("TW501", [resource(description=None)], True),
+    ("TW501", [resource(description="  ")], True),
+    ("TW501", [resource("notes://{id}", description="")], True),
+    ("TW501", [resource()], False),
+    ("TW501", [resource("notes://{id}", description="One note by id.")], False),
+    ("TW501", [tool(description="x")], False),
+    # TW502 template-params-undocumented
+    ("TW502", [resource("weather://{city}", description="A forecast.")], True),
+    ("TW502", [resource("files://{+path}", description="A file.")], True),
+    ("TW502", [resource("search://x{?q,limit}", description="Search for q.")], True),
+    ("TW502", [resource("weather://{city}", description="Forecast for a city.")], False),
+    ("TW502", [resource("users://{user_id}", description="Profile of one user id.")], False),
+    (
+        "TW502",
+        [resource("w://{city}", description="Forecast.", params=[param("city", "City name")])],
+        False,
+    ),
+    ("TW502", [resource("config://app", description="Config.")], False),
+    # TW511 prompt-missing-description
+    ("TW511", [prompt(description=None)], True),
+    ("TW511", [prompt(description="")], True),
+    ("TW511", [prompt("a"), prompt("b", description=" ")], True),
+    ("TW511", [prompt()], False),
+    ("TW511", [prompt("summarize", "Summarize a text.")], False),
+    ("TW511", [resource(description=None)], False),
+    # TW512 prompt-argument-missing-description
+    ("TW512", [prompt(arguments=[param("code", None)])], True),
+    ("TW512", [prompt(arguments=[param("code", "Code."), param("lang", "")])], True),
+    ("TW512", [prompt(arguments=[param("x", None, doc_description="only in docstring")])], True),
+    ("TW512", [prompt(arguments=[param("code", "The code.")])], False),
+    ("TW512", [prompt(arguments=[])], False),
+    ("TW512", [prompt(description=None)], False),
 ]
 
 

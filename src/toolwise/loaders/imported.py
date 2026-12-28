@@ -23,7 +23,8 @@ def load_imported(target: str, cwd: Path | None = None) -> ServerModel:
     module = _import_file(path)
     server = _find_server(module, attr)
     entries = _list_tools(server)
-    static_tools = {t.name: t for t in _try_static(target, cwd)}
+    static = _try_static(target, cwd)
+    static_tools = {t.name: t for t in (static.tools if static is not None else [])}
     tools = []
     for i, entry in enumerate(entries):
         tool = tool_from_mcp(entry, i, origin="live")
@@ -54,14 +55,20 @@ def load_imported(target: str, cwd: Path | None = None) -> ServerModel:
                 }
             )
         tools.append(tool)
-    return ServerModel(source=str(path), tools=tools)
+    # resources and prompts come from the source: listing them would need the server running
+    return ServerModel(
+        source=str(path),
+        tools=tools,
+        resources=static.resources if static is not None else [],
+        prompts=static.prompts if static is not None else [],
+    )
 
 
-def _try_static(target: str, cwd: Path | None) -> list[Any]:
+def _try_static(target: str, cwd: Path | None) -> ServerModel | None:
     try:
-        return load_static(target, cwd).tools
+        return load_static(target, cwd)
     except LoadError:
-        return []
+        return None
 
 
 def _import_file(path: Path) -> Any:

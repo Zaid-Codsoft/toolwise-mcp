@@ -17,7 +17,7 @@ def test_sarif_shape(fixtures: Path) -> None:
     assert sarif["version"] == "2.1.0"
     run = sarif["runs"][0]
     rule_ids = [r["id"] for r in run["tool"]["driver"]["rules"]]
-    assert "TW201" in rule_ids and len(rule_ids) == 15
+    assert "TW201" in rule_ids and len(rule_ids) == 22
     first = run["results"][0]
     assert first["level"] in {"error", "warning", "note"}
     region = first["locations"][0]["physicalLocation"]["region"]

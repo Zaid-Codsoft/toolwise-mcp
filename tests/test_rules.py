@@ -22,6 +22,7 @@ def test_bad_server_findings(fixtures: Path) -> None:
             ("TW201", "run"),
             ("TW302", "run"),
             ("TW104", "delete_order"),
+            ("TW106", "delete_order"),
             ("TW201", "delete_order"),
             ("TW401", "delete_order"),
             ("TW102", "search_orders"),
@@ -52,7 +53,7 @@ def test_docstring_only_param_is_safe_fixable(fixtures: Path) -> None:
 def test_select_ignore_and_severity_override(fixtures: Path) -> None:
     server = load_static(str(fixtures / "bad_server.py"))
     only_tw1 = check_server(server, Config(select=["TW1"]))
-    assert {f.rule_id for f in only_tw1.findings} == {"TW101", "TW102", "TW103", "TW104"}
+    assert {f.rule_id for f in only_tw1.findings} == {"TW101", "TW102", "TW103", "TW104", "TW106"}
     no_naming = check_server(server, Config(ignore=["TW3"]))
     assert not any(f.rule_id.startswith("TW3") for f in no_naming.findings)
     softer = check_server(server, Config.model_validate({"severity": {"TW302": "info"}}))
@@ -117,6 +118,8 @@ def test_every_rule_has_metadata() -> None:
         "TW102",
         "TW103",
         "TW104",
+        "TW105",
+        "TW106",
         "TW201",
         "TW202",
         "TW203",
@@ -125,8 +128,14 @@ def test_every_rule_has_metadata() -> None:
         "TW302",
         "TW303",
         "TW304",
+        "TW305",
         "TW401",
         "TW402",
         "TW403",
+        "TW501",
+        "TW502",
+        "TW511",
+        "TW512",
     ]
-    assert all(r.summary and r.name and r.scope in {"tool", "server"} for r in rules)
+    scopes = {"tool", "server", "resource", "prompt"}
+    assert all(r.summary and r.name and r.scope in scopes for r in rules)
