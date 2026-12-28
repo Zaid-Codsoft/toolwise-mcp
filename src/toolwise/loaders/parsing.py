@@ -13,7 +13,8 @@ import ast
 import threading
 from typing import Any
 
-PARSE_STACK_BYTES = 256 * 1024 * 1024
+# Tried in order: Windows refuses 256 MB and larger, so stay well below that.
+PARSE_STACK_SIZES = (64 * 1024 * 1024, 16 * 1024 * 1024)
 _STACK_LOCK = threading.Lock()
 
 
@@ -33,9 +34,13 @@ def parse_source(source: str, filename: str) -> ast.Module:
 
     with _STACK_LOCK:
         previous = threading.stack_size()
-        try:
-            threading.stack_size(PARSE_STACK_BYTES)
-        except (ValueError, RuntimeError):  # the platform refuses a custom stack size
+        for size in PARSE_STACK_SIZES:
+            try:
+                threading.stack_size(size)
+                break
+            except (ValueError, RuntimeError):  # the platform refuses this stack size
+                continue
+        else:
             return ast.parse(source, filename=filename)
         try:
             worker = threading.Thread(target=run, name="toolwise-parse", daemon=True)
