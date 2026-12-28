@@ -1,0 +1,42 @@
+name: Scoreboard
+
+# Regenerates docs/scoreboard.md and docs/scoreboard.json from scripts/scoreboard.toml and
+# commits them to main when they changed. Servers are read statically; none is installed,
+# built or run.
+on:
+  schedule:
+    - cron: "17 3 * * 1"   # Mondays, 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scoreboard
+  cancel-in-progress: false
+
+jobs:
+  scoreboard:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[ts]"
+      - name: Build the scoreboard
+        run: python scripts/scoreboard.py
+      - name: Commit it if it changed
+        run: |
+          if git diff --quiet -- docs/scoreboard.md docs/scoreboard.json; then
+            echo "Scoreboard unchanged."
+            exit 0
+          fi
+          git config user.name "toolwise-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/scoreboard.md docs/scoreboard.json
+          git commit -m "Update scoreboard"
+          git pull --rebase origin main
+          git push origin HEAD:main

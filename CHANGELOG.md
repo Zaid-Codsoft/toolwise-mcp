@@ -24,6 +24,13 @@ Comparison, rule packs, scoreboard and registries:
   New config table `rule-options` passes options to any rule by id (`ctx.options`).
   [docs/writing-rules.md](docs/writing-rules.md) covers ids, scopes, scoring, options, what
   users see and how to test a pack.
+- A public scoreboard: [docs/scoreboard.md](docs/scoreboard.md) and `docs/scoreboard.json`
+  score 29 open source MCP servers (awslabs/mcp, modelcontextprotocol/servers in Python and
+  TypeScript, fastmcp examples, TypeScript SDK examples) in static mode. `scripts/scoreboard.py`
+  shallow-clones the repositories listed in `scripts/scoreboard.toml` with a sparse checkout
+  and never installs, builds or runs them. A weekly workflow (and manual runs) regenerates the
+  files and commits them to main only when they changed. The scores describe how clearly tools
+  are described for an LLM, not server quality.
 - `toolwise check --registry NAME_OR_URL` reads a server's entry from the official MCP Registry
   (`GET /v0.1/servers/{name}/versions/latest`, or any URL that returns an entry;
   `TOOLWISE_REGISTRY_URL` points it at a subregistry). An https `streamable-http` remote is

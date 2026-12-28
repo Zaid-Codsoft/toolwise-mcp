@@ -1,0 +1,214 @@
+# Servers on the toolwise scoreboard (docs/scoreboard.md), refreshed weekly by
+# .github/workflows/scoreboard.yml. Each entry is one server:
+#
+#   name      shown in the table
+#   repo      GitHub owner/name, cloned shallow (only the folders in `root` are checked out)
+#   root      folder in the repo that holds the server's project (its pyproject.toml or
+#             package.json); toolwise runs from there and follows imports inside it
+#   paths     the file(s) that create the server, relative to root; several are checked as one
+#   language  Python or TypeScript
+#
+# toolwise reads these files statically. Nothing is installed, built or run.
+
+[[server]]
+name = "awslabs roda-mcp-server"
+repo = "awslabs/mcp"
+root = "src/roda-mcp-server"
+paths = ["awslabs/roda_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs amazon-translate-mcp-server"
+repo = "awslabs/mcp"
+root = "src/amazon-translate-mcp-server"
+paths = ["awslabs/amazon_translate_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs aws-bedrock-custom-model-import-mcp-server"
+repo = "awslabs/mcp"
+root = "src/aws-bedrock-custom-model-import-mcp-server"
+paths = ["awslabs/aws_bedrock_custom_model_import_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs document-loader-mcp-server"
+repo = "awslabs/mcp"
+root = "src/document-loader-mcp-server"
+paths = ["awslabs/document_loader_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs aws-support-mcp-server"
+repo = "awslabs/mcp"
+root = "src/aws-support-mcp-server"
+paths = ["awslabs/aws_support_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs amazon-keyspaces-mcp-server"
+repo = "awslabs/mcp"
+root = "src/amazon-keyspaces-mcp-server"
+paths = ["awslabs/amazon_keyspaces_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs aws-iac-mcp-server"
+repo = "awslabs/mcp"
+root = "src/aws-iac-mcp-server"
+paths = ["awslabs/aws_iac_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs db2-mcp-server"
+repo = "awslabs/mcp"
+root = "src/db2-mcp-server"
+paths = ["awslabs/db2_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs aws-api-mcp-server"
+repo = "awslabs/mcp"
+root = "src/aws-api-mcp-server"
+paths = ["awslabs/aws_api_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs aws-network-mcp-server"
+repo = "awslabs/mcp"
+root = "src/aws-network-mcp-server"
+paths = ["awslabs/aws_network_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs billing-cost-management-mcp-server"
+repo = "awslabs/mcp"
+root = "src/billing-cost-management-mcp-server"
+paths = ["awslabs/billing_cost_management_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "awslabs aws-iot-sitewise-mcp-server"
+repo = "awslabs/mcp"
+root = "src/aws-iot-sitewise-mcp-server"
+paths = ["awslabs/aws_iot_sitewise_mcp_server/server.py"]
+language = "Python"
+
+[[server]]
+name = "servers time"
+repo = "modelcontextprotocol/servers"
+root = "src/time"
+paths = ["src/mcp_server_time/server.py"]
+language = "Python"
+
+[[server]]
+name = "servers git"
+repo = "modelcontextprotocol/servers"
+root = "src/git"
+paths = ["src/mcp_server_git/server.py"]
+language = "Python"
+
+[[server]]
+name = "servers fetch"
+repo = "modelcontextprotocol/servers"
+root = "src/fetch"
+paths = ["src/mcp_server_fetch/server.py"]
+language = "Python"
+
+[[server]]
+name = "servers everything"
+repo = "modelcontextprotocol/servers"
+root = "src/everything"
+paths = ["index.ts"]
+language = "TypeScript"
+
+[[server]]
+name = "servers filesystem"
+repo = "modelcontextprotocol/servers"
+root = "src/filesystem"
+paths = ["index.ts"]
+language = "TypeScript"
+
+[[server]]
+name = "servers memory"
+repo = "modelcontextprotocol/servers"
+root = "src/memory"
+paths = ["index.ts"]
+language = "TypeScript"
+
+[[server]]
+name = "servers sequentialthinking"
+repo = "modelcontextprotocol/servers"
+root = "src/sequentialthinking"
+paths = ["index.ts"]
+language = "TypeScript"
+
+[[server]]
+name = "fastmcp example complex_inputs"
+repo = "jlowin/fastmcp"
+root = "examples"
+paths = ["complex_inputs.py"]
+language = "Python"
+
+[[server]]
+name = "fastmcp example config_server"
+repo = "jlowin/fastmcp"
+root = "examples"
+paths = ["config_server.py"]
+language = "Python"
+
+[[server]]
+name = "fastmcp example custom_tool_serializer_decorator"
+repo = "jlowin/fastmcp"
+root = "examples"
+paths = ["custom_tool_serializer_decorator.py"]
+language = "Python"
+
+[[server]]
+name = "fastmcp example echo"
+repo = "jlowin/fastmcp"
+root = "examples"
+paths = ["echo.py"]
+language = "Python"
+
+[[server]]
+name = "typescript-sdk example tools"
+repo = "modelcontextprotocol/typescript-sdk"
+root = "examples/tools"
+paths = ["server.ts"]
+language = "TypeScript"
+
+[[server]]
+name = "typescript-sdk example scoped-tools"
+repo = "modelcontextprotocol/typescript-sdk"
+root = "examples/scoped-tools"
+paths = ["server.ts"]
+language = "TypeScript"
+
+[[server]]
+name = "typescript-sdk example resources"
+repo = "modelcontextprotocol/typescript-sdk"
+root = "examples/resources"
+paths = ["server.ts"]
+language = "TypeScript"
+
+[[server]]
+name = "typescript-sdk example stickynotes"
+repo = "modelcontextprotocol/typescript-sdk"
+root = "examples/stickynotes"
+paths = ["server.ts"]
+language = "TypeScript"
+
+[[server]]
+name = "typescript-sdk example todos-server"
+repo = "modelcontextprotocol/typescript-sdk"
+root = "examples/todos-server"
+paths = ["server.ts"]
+language = "TypeScript"
+
+[[server]]
+name = "typescript-sdk example elicitation"
+repo = "modelcontextprotocol/typescript-sdk"
+root = "examples/elicitation"
+paths = ["server.ts"]
+language = "TypeScript"
